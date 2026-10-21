@@ -15,7 +15,7 @@ class _Row {
 }
 
 /// Bloque de estado al pie del sidebar (cambia según la sección).
-/// Datos en duro por ahora.
+/// Los PLC vienen de la API; el resto sigue en duro por ahora.
 class SidebarStatus extends StatelessWidget {
   const SidebarStatus({super.key, required this.currentRoute});
 
@@ -25,10 +25,9 @@ class SidebarStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final plc = PlcScope.of(context);
     final connected = plc.connectedCount;
-    final recording = plc.recording;
     final plcRow = _Row(
       'PLC conectados',
-      '$connected / ${plc.devices.length}',
+      '$connected / ${plc.total}',
       connected > 0 ? _Tone.ok : _Tone.plain,
     );
 
@@ -40,14 +39,15 @@ class SidebarStatus extends StatelessWidget {
         _Row('Retención', '5 años'),
       ];
     } else if (currentRoute.startsWith(AppRoutes.connection)) {
+      final online = plc.socketConnected;
       rows = [
         plcRow,
         _Row(
-          'Grabado',
-          recording ? 'Activo' : 'Detenido',
-          recording ? _Tone.alert : _Tone.plain,
+          'Servidor',
+          online ? 'En línea' : (plc.loaded ? 'Sin conexión' : '…'),
+          online ? _Tone.ok : (plc.loaded ? _Tone.alert : _Tone.plain),
         ),
-        _Row('Registros', formatNumber(plc.recordCount)),
+        _Row('Tags en vivo', formatNumber(plc.totalTags)),
       ];
     } else {
       rows = [

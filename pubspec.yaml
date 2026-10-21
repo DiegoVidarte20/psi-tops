@@ -19,7 +19,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.10.4
+  sdk: ^3.10.0
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -39,6 +39,9 @@ dependencies:
   fl_chart: ^1.2.0
   flutter_localizations:
     sdk: flutter
+  http: ^1.6.0
+  web_socket_channel: ^3.0.3
+  file_picker: ^13.1.0
 
 dev_dependencies:
   flutter_test:
@@ -61,6 +64,10 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Logo de la empresa: copie su archivo como assets/images/logo.png
+  assets:
+    - assets/images/
 
   # IBM Plex empaquetada en la app (sin descarga en tiempo de ejecución)
   fonts:

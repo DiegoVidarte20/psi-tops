@@ -4,8 +4,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:psi_tops/core/theme/app_colors.dart';
 import 'package:psi_tops/main.dart';
+import 'package:psi_tops/presentation/layout/section_nav.dart';
+import 'package:psi_tops/presentation/layout/sidebar.dart';
 import 'package:psi_tops/presentation/views/history/widgets/shift_hours_panel.dart';
+import 'package:psi_tops/data/api/plc_socket.dart';
+import 'package:psi_tops/data/models/plc.dart';
+import 'package:psi_tops/data/models/plc_api_models.dart';
 import 'package:psi_tops/presentation/views/machine_detail/widgets/shifts_table.dart';
+
+import 'support/fake_plc_api.dart';
 
 /// Ajusta el tamaño de la "pantalla" del test (en px lógicos).
 void setScreen(WidgetTester tester, Size size) {
@@ -30,25 +37,43 @@ Future<void> loadAppFonts() async {
   }
 }
 
+/// Texto dentro del sidebar / de la barra de secciones / del drawer.
+Finder inSidebar(String text) =>
+    find.descendant(of: find.byType(Sidebar), matching: find.text(text));
+Finder inSectionNav(String text) =>
+    find.descendant(of: find.byType(SectionNav), matching: find.text(text));
+
 void main() {
   setUpAll(loadAppFonts);
+  // El grupo "Planta de tops" recuerda si está abierto: cada test parte cerrado.
+  setUp(() => Sidebar.plantaOpen.value = false);
 
   group('Escritorio (1440 x 900)', () {
     testWidgets('muestra sidebar fijo y la vista de planta', (tester) async {
       setScreen(tester, const Size(1440, 900));
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
 
-      // Sidebar fijo con las 5 secciones, sin hamburguesa
-      expect(find.text('Vista de planta'), findsOneWidget);
-      expect(find.text('Detalle de máquina'), findsOneWidget);
-      expect(find.text('Histórico y gráficas'), findsOneWidget);
-      expect(
-        find.text('Base de datos'),
-        findsWidgets,
-      ); // nav + bloque de estado
-      expect(find.text('Conexión y grabado'), findsOneWidget);
+      // Sidebar fijo: espacio del logo + grupo "Planta de tops" (cerrado)
       expect(find.byIcon(LucideIcons.menu), findsNothing);
+      expect(find.text('Su logo aquí'), findsOneWidget);
+      expect(find.text('Monitoreo de\nproducción'), findsNothing);
+      expect(inSidebar('Planta de tops'), findsOneWidget);
+      expect(inSidebar('Vista de planta'), findsNothing);
+      // al abrirlo aparecen las 5 secciones
+      await tester.tap(inSidebar('Planta de tops'));
+      await tester.pumpAndSettle();
+      for (final s in [
+        'Vista de planta',
+        'Detalle de máquina',
+        'Histórico y gráficas',
+        'Base de datos',
+        'Conexión y grabado',
+      ]) {
+        // 'Base de datos' también es una fila del estado al pie
+        expect(inSidebar(s), s == 'Base de datos' ? findsNWidgets(2) : findsOneWidget);
+        expect(inSectionNav(s), findsOneWidget); // barra del contenido
+      }
 
       // Contenido de la vista de planta
       expect(find.text('Estado de planta en tiempo real'), findsOneWidget);
@@ -62,19 +87,41 @@ void main() {
 
     testWidgets('navega a otra sección desde el sidebar', (tester) async {
       setScreen(tester, const Size(1440, 900));
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
 
-      await tester.tap(find.text('Histórico y gráficas'));
+      await tester.tap(inSidebar('Planta de tops'));
+      await tester.pumpAndSettle();
+      await tester.tap(inSidebar('Histórico y gráficas'));
       await tester.pumpAndSettle();
 
       expect(find.text('Guardar vista'), findsOneWidget);
       expect(find.text('Estado de planta en tiempo real'), findsNothing);
+      // el grupo sigue abierto en la nueva sección
+      expect(inSidebar('Vista de planta'), findsOneWidget);
+    });
+
+    testWidgets('navega desde la barra de secciones del contenido', (
+      tester,
+    ) async {
+      setScreen(tester, const Size(1440, 900));
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
+      await tester.pump();
+      expect(find.text('PLANTA DE TOPS'), findsOneWidget);
+
+      await tester.tap(inSectionNav('Base de datos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Configuración · Base de datos'), findsOneWidget);
+      // la barra está arriba del contenido
+      final bar = tester.getRect(find.byType(SectionNav));
+      final title = tester.getRect(find.text('Configuración · Base de datos'));
+      expect(title.top, greaterThan(bar.bottom));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('clic en una máquina abre su detalle', (tester) async {
       setScreen(tester, const Size(1440, 900));
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
 
       await tester.ensureVisible(find.text('Integrado 2A'));
@@ -97,12 +144,14 @@ void main() {
       tester,
     ) async {
       setScreen(tester, const Size(390, 844));
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
 
       expect(find.byIcon(LucideIcons.menu), findsOneWidget);
       expect(find.text('Monitoreo de producción'), findsOneWidget);
-      expect(find.text('Vista de planta'), findsNothing);
+      expect(find.byType(Sidebar), findsNothing);
+      // barra de secciones con scroll horizontal, sin desbordar
+      expect(inSectionNav('Vista de planta'), findsOneWidget);
       expect(find.text('Estado de planta en tiempo real'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -111,7 +160,7 @@ void main() {
       tester,
     ) async {
       setScreen(tester, const Size(390, 844));
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
 
       await tester.tap(find.byIcon(LucideIcons.menu));
@@ -121,18 +170,20 @@ void main() {
       expect(drawer, findsOneWidget);
       expect(tester.getTopLeft(drawer).dx, 0); // pegado al borde izquierdo
       expect(tester.getSize(drawer).width, lessThanOrEqualTo(272));
-      expect(find.text('Vista de planta'), findsOneWidget);
+      expect(find.text('Su logo aquí'), findsOneWidget);
 
-      await tester.tap(find.text('Conexión y grabado'));
+      await tester.tap(inSidebar('Planta de tops'));
+      await tester.pumpAndSettle();
+      await tester.tap(inSidebar('Conexión y grabado'));
       await tester.pumpAndSettle();
 
       expect(find.byType(Drawer), findsNothing);
-      expect(find.text('PLC en red'), findsOneWidget);
+      expect(find.text('Todavía no hay PLC'), findsOneWidget);
     });
 
     testWidgets('el botón X cierra el drawer', (tester) async {
       setScreen(tester, const Size(390, 844));
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
 
       await tester.tap(find.byIcon(LucideIcons.menu));
@@ -148,7 +199,7 @@ void main() {
   group('Detalle de máquina', () {
     Future<void> openDetail(WidgetTester tester, Size size, String id) async {
       setScreen(tester, size);
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
       final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
       nav.pushReplacementNamed('/maquina/$id');
@@ -259,7 +310,7 @@ void main() {
   group('Histórico y gráficas', () {
     Future<void> openHistory(WidgetTester tester, Size size) async {
       setScreen(tester, size);
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
       tester
           .state<NavigatorState>(find.byType(Navigator).first)
@@ -428,7 +479,7 @@ void main() {
     tester,
   ) async {
     setScreen(tester, const Size(1440, 900));
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
     await tester.pump();
     tester
         .state<NavigatorState>(find.byType(Navigator).first)
@@ -446,7 +497,7 @@ void main() {
   group('Base de datos', () {
     Future<void> openDb(WidgetTester tester, Size size) async {
       setScreen(tester, size);
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
       await tester.pump();
       tester
           .state<NavigatorState>(find.byType(Navigator).first)
@@ -574,129 +625,261 @@ void main() {
   });
 
   group('Conexión y grabado', () {
-    Future<void> openConn(WidgetTester tester, Size size) async {
+    /// Abre la sección con una API simulada ([server]).
+    Future<FakePlcSocket> openConn(
+      WidgetTester tester,
+      Size size, [
+      FakePlcServer? server,
+    ]) async {
       setScreen(tester, size);
-      await tester.pumpWidget(const MyApp());
+      final t = testPlc(server);
+      await tester.pumpWidget(MyApp(plcController: t.ctrl));
       await tester.pump();
       tester
           .state<NavigatorState>(find.byType(Navigator).first)
           .pushReplacementNamed('/conexion');
       await tester.pumpAndSettle();
+      return t.socket;
     }
 
-    // Conectar tarda 0,7–1,6 s (no usar pumpAndSettle: el spinner gira).
-    Future<void> waitConnect(WidgetTester tester) async {
+    Future<void> settle(WidgetTester tester) async {
       await tester.pump();
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
     }
 
-    testWidgets('web: lista de 12 PLC + detalle al costado', (tester) async {
+    testWidgets('sin PLC: estado vacío con botón para agregar', (tester) async {
       await openConn(tester, const Size(1440, 900));
-      expect(find.text('PLC en red'), findsOneWidget);
-      expect(find.text('PLC L6-INT'), findsOneWidget);
-      expect(find.text('Datos del PLC a grabar'), findsOneWidget);
-      expect(find.text('Aún no hay datos grabados'), findsOneWidget);
-      // lg: detalle a la derecha de la lista de 360 px
-      final list = tester.getRect(find.text('PLC en red'));
-      final detail = tester.getRect(find.text('Datos del PLC a grabar'));
+      expect(find.text('Todavía no hay PLC'), findsOneWidget);
+      expect(find.text('Agregar el primer PLC'), findsOneWidget);
+      expect(find.text('0 / 0'), findsOneWidget); // sidebar
+      expect(find.text('En línea'), findsWidgets); // servidor (WS simulado)
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('web: los 2 S7-1500 con estado y variables', (tester) async {
+      await openConn(tester, const Size(1440, 900), demoServer());
+      expect(find.text('PLC Siemens'), findsOneWidget);
+      expect(find.text('1 / 2'), findsOneWidget); // sidebar
+      // lista: IP · familia · tags, y estado de cada uno
+      expect(find.text('192.168.0.1 · S7-1500 · 4 tags'), findsOneWidget);
+      expect(find.text('192.168.0.3 · S7-1500 · 1 tags'), findsOneWidget);
+      expect(find.text('Desconectado'), findsOneWidget);
+      // detalle del primero (CPU 1516) a la derecha de la lista
+      expect(find.text('opc.tcp://192.168.0.1:4840'), findsOneWidget);
+      expect(find.text('CPU 1516-3 PN/DP'), findsOneWidget);
+      expect(find.text('S7-1500'), findsOneWidget);
+      expect(find.text('subscription · 1000 ms'), findsOneWidget);
+      expect(find.text('94 894'), findsOneWidget);
+      final list = tester.getRect(find.text('PLC Siemens'));
+      final detail = tester.getRect(find.text('Variables del PLC'));
       expect(detail.left, greaterThan(list.left + 350));
-      // Por defecto se muestra PLC L1-INT
-      expect(find.text('PLC L1-INT'), findsNWidgets(2));
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('conectar PLC: estado, valores, KPI y sidebar', (tester) async {
-      await openConn(tester, const Size(1440, 900));
-      // sidebar + KPI "PLC conectados"
-      expect(find.text('0 / 12'), findsNWidgets(2));
-      // botón grande del detalle
-      await tester.tap(find.text('Conectar').last);
+      // variables: DB -> estructura -> tag, con su valor
+      expect(find.text('DB_OPCUA_Test'), findsOneWidget);
+      expect(find.text('Data.Real32[0]'), findsOneWidget);
+      expect(find.text('Value'), findsOneWidget);
+      expect(find.text('22,5'), findsOneWidget);
+      expect(find.text('500 ms'), findsOneWidget);
+      expect(find.text('ON'), findsOneWidget);
+      expect(find.text('var_plc2'), findsOneWidget);
+      expect(find.text('1 200'), findsOneWidget);
+      // plegar la estructura oculta sus tags
+      await tester.tap(find.text('Data.Real32[0]'));
       await tester.pump();
-      expect(find.text('Conectando'), findsWidgets);
-      await waitConnect(tester);
-      expect(find.text('Conectado'), findsOneWidget); // badge del detalle
-      expect(find.text('1 / 12'), findsNWidgets(2)); // sidebar en vivo + KPI
-      expect(find.text('Desconectar'), findsNWidgets(2));
-      expect(find.text('ON'), findsWidgets); // Estado de máquina = ON
+      expect(find.text('Value'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('L5-ROM falla el primer intento y luego reintenta', (
+    testWidgets('con muchos tags las estructuras arrancan plegadas', (
       tester,
     ) async {
-      await openConn(tester, const Size(1440, 900));
-      await tester.ensureVisible(find.text('PLC L5-ROM'));
+      final server = FakePlcServer(
+        plcs: [demoServer().plcs.first],
+        tags: [
+          for (var i = 0; i < 70; i++)
+            apiTag(
+              '192.168.0.1',
+              'DB_OPCUA_Test.Data.Motor.$i.Speed',
+              i * 1.5,
+              'Float',
+            ),
+        ],
+      );
+      await openConn(tester, const Size(1440, 900), server);
+      expect(find.text('Data.Motor[0]'), findsOneWidget);
+      expect(find.text('Speed'), findsNothing);
+      await tester.tap(find.text('Abrir todo'));
       await tester.pump();
-      await tester.tap(find.text('PLC L5-ROM'));
-      await tester.pump();
-      // botón grande del detalle (el título del detalle ya es L5-ROM)
-      expect(find.text('PLC L5-ROM'), findsNWidgets(2));
-      await tester.ensureVisible(find.text('Conectar').last);
-      await tester.pump();
-      await tester.tap(find.text('Conectar').last);
-      await waitConnect(tester);
-      expect(find.text('PLC L5-ROM: sin respuesta'), findsOneWidget); // toast
-      expect(find.text('Reintentar'), findsNWidgets(2));
-      expect(find.textContaining('Revise el cable de red'), findsOneWidget);
-      expect(find.text('1 sin respuesta · revisar red'), findsOneWidget);
-
-      await tester.ensureVisible(find.text('Reintentar').last);
-      await tester.pump();
-      await tester.tap(find.text('Reintentar').last);
-      await waitConnect(tester);
-      expect(find.text('Reintentar'), findsNothing);
-      expect(find.text('1 / 12'), findsNWidgets(2));
-    });
-
-    testWidgets('grabado: iniciar, registrar y detener', (tester) async {
-      await openConn(tester, const Size(1440, 900));
-      // Sin PLC conectados no se puede grabar
-      await tester.tap(find.text('Iniciar grabado'));
-      await tester.pump();
-      expect(find.text('Grabado iniciado'), findsNothing);
-
-      await tester.tap(find.text('Conectar').last); // PLC L1-INT
-      await waitConnect(tester);
-      await tester.tap(find.text('Iniciar grabado'));
-      await tester.pump();
-      expect(find.text('Grabado iniciado'), findsOneWidget);
-      expect(find.text('Activo'), findsOneWidget); // sidebar
-
-      await tester.pump(const Duration(seconds: 3));
-      expect(find.text('Aún no hay datos grabados'), findsNothing);
-      expect(find.textContaining('Mostrando los últimos'), findsOneWidget);
-      expect(find.text('PLC L1-INT'), findsWidgets);
-
-      await tester.tap(find.text('Detener grabado'));
-      await tester.pump();
-      expect(find.text('Iniciar grabado'), findsOneWidget);
+      expect(find.text('Speed'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('filtro "Conectados" sin PLC muestra aviso', (tester) async {
-      await openConn(tester, const Size(1440, 900));
-      await tester.tap(find.text('Conectados'));
-      await tester.pump();
-      expect(find.text('Ningún PLC coincide con el filtro.'), findsOneWidget);
-    });
-
-    testWidgets('móvil: apilado y al tocar un PLC baja al detalle', (
+    testWidgets('valores y estados nuevos llegan por el WebSocket', (
       tester,
     ) async {
-      await openConn(tester, const Size(390, 844));
+      final socket = await openConn(
+        tester,
+        const Size(1440, 900),
+        demoServer(),
+      );
+      socket.emit(
+        SocketValue(
+          LiveTag(
+            plcId: '192.168.0.1',
+            name: 'DB_OPCUA_Test.Data.Real32.0.Value',
+            value: 48.75,
+            timestamp: DateTime(2026, 10, 20, 10, 30, 5),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('48,75'), findsOneWidget);
+      expect(find.text('10:30:05'), findsOneWidget);
+
+      socket.emit(
+        const SocketStatus('192.168.0.3', PlcStatus.connected, 'conectado'),
+      );
+      await settle(tester);
+      expect(find.text('2 / 2'), findsOneWidget);
+
+      socket.emit(const SocketPlcRemoved('192.168.0.3'));
+      await settle(tester);
+      expect(find.text('192.168.0.3'), findsNothing);
+      expect(find.text('1 / 1'), findsOneWidget);
+    });
+
+    testWidgets('PLC desconectado muestra el motivo', (tester) async {
+      await openConn(tester, const Size(1440, 900), demoServer());
+      await tester.tap(find.text('192.168.0.3'));
+      await settle(tester);
+      expect(find.text('Sin respuesta del servidor OPC UA'), findsOneWidget);
+      expect(find.text('opc.tcp://192.168.0.3:4840'), findsOneWidget);
+      expect(find.text('CPU 1511T-1 PN'), findsOneWidget);
+      expect(find.text('Sin datos: el PLC no está conectado'), findsOneWidget);
+    });
+
+    testWidgets('agregar S7-1500: identificar + OPC UA', (tester) async {
+      final server = FakePlcServer();
+      await openConn(tester, const Size(1440, 900), server);
+      await tester.tap(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dirección IP del PLC'.toUpperCase()), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField).first, '192.168.0.10');
+      await tester.tap(find.text('Identificar'));
+      await settle(tester);
+      expect(find.text('CPU 1516-3 PN/DP'), findsOneWidget);
+      expect(find.text('RUN'), findsOneWidget);
+
+      await tester.tap(find.text('Agregar PLC').last);
+      await settle(tester);
+      expect(server.lastAdd, {
+        'host': '192.168.0.10',
+        'transporte': 'opcua',
+        'puerto': 4840,
+      });
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('PLC agregado'), findsOneWidget); // toast
+      expect(find.text('opc.tcp://192.168.0.10:4840'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      final list = tester.getRect(find.text('PLC en red'));
-      final detail = tester.getRect(find.text('Datos del PLC a grabar'));
+    });
+
+    testWidgets('agregar S7-1200: pegar de TIA, nº de DB y S7comm', (
+      tester,
+    ) async {
+      final server = FakePlcServer();
+      await openConn(tester, const Size(1440, 900), server);
+      await tester.tap(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '192.168.0.20');
+      await tester.tap(find.text('S7comm (102)'));
+      await tester.pumpAndSettle();
+
+      final paste = find.widgetWithText(
+        TextField,
+        'Pegue aquí las filas copiadas del DB…',
+      );
+      await tester.ensureVisible(paste);
+      await tester.enterText(paste, 'Temperatura\tReal\t22.0\nMotor_1\tBool\tfalse');
+      await tester.pump(const Duration(milliseconds: 800));
+      await settle(tester);
+      expect(find.text('DB_Datos'), findsOneWidget);
+      expect(find.text('2/2'), findsOneWidget);
+      // Falta el nº de DB: no deja agregar
+      expect(find.text('Falta el número de DB de «DB_Datos»'), findsOneWidget);
+
+      final db = find.widgetWithText(TextField, '?');
+      await tester.ensureVisible(db);
+      await tester.enterText(db, '1');
+      await tester.pumpAndSettle();
+      expect(find.text('Falta el número de DB de «DB_Datos»'), findsNothing);
+
+      await tester.tap(find.text('Agregar PLC').last);
+      await settle(tester);
+      expect(server.lastAdd?['transporte'], 's7comm');
+      expect(server.lastAdd?['slot'], 1);
+      expect(
+        server.lastAdd?['s7_tags'],
+        'Temperatura;DB1;0;REAL\nMotor_1;DB1;30.0;BOOL',
+      );
+      expect(find.byType(Dialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('quitar un PLC pide confirmación', (tester) async {
+      final server = demoServer();
+      await openConn(tester, const Size(1440, 900), server);
+      await tester.tap(find.text('Quitar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Quitar PLC'));
+      await settle(tester);
+      expect(server.plcs.map((p) => p['plc_id']), ['192.168.0.3']);
+      expect(find.text('opc.tcp://192.168.0.1:4840'), findsNothing);
+      expect(find.text('PLC quitado'), findsOneWidget);
+    });
+
+    testWidgets('API caída: aviso con Reintentar', (tester) async {
+      await openConn(
+        tester,
+        const Size(1440, 900),
+        FakePlcServer()..down = true,
+      );
+      expect(find.textContaining('No se pudo conectar con la API'), findsOneWidget);
+      expect(find.text('Reintentar'), findsOneWidget);
+    });
+
+    testWidgets('móvil: apilado y el formulario a pantalla completa', (
+      tester,
+    ) async {
+      await openConn(tester, const Size(390, 844), demoServer());
+      expect(tester.takeException(), isNull);
+      final list = tester.getRect(find.text('PLC Siemens'));
+      final detail = tester.getRect(find.text('Variables del PLC'));
       expect(detail.top, greaterThan(list.bottom));
 
-      await tester.ensureVisible(find.text('PLC L3-ROM'));
+      await tester.ensureVisible(find.text('192.168.0.3'));
       await tester.pump();
-      await tester.tap(find.text('PLC L3-ROM'));
+      await tester.tap(find.text('192.168.0.3'));
       await tester.pumpAndSettle();
-      // el título del detalle quedó visible arriba
-      final title = tester.getRect(find.text('PLC L3-ROM').last);
-      expect(title.top, lessThan(844 / 2));
+      expect(find.text('opc.tcp://192.168.0.3:4840'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      // ventana centrada con márgenes (no pantalla completa)
+      final dialog = tester.getRect(find.byType(Dialog));
+      expect(dialog.width, lessThan(390));
+      expect(dialog.height, lessThan(844));
+      // clic fuera la cierra
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      await tester.tap(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('S7comm (102)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rack'.toUpperCase()), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

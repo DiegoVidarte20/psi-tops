@@ -13,15 +13,20 @@ void main() async {
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.plcController});
+
+  /// Para tests: un controlador con API/WebSocket simulados. Por defecto se
+  /// conecta a la API real (ver ApiConfig). La app lo libera al cerrarse.
+  final PlcController? plcController;
 
   @override
   State<MyApp> createState() => _MyAppState();
 }
 
 class _MyAppState extends State<MyApp> {
-  // Estado global de PLC / grabado (lo usan el sidebar y "Conexión y grabado").
-  final _plc = PlcController();
+  // Estado global de PLC (lo usan el sidebar y "Conexión y grabado").
+  late final PlcController _plc =
+      (widget.plcController ?? PlcController.live())..start();
 
   @override
   void dispose() {

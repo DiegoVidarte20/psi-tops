@@ -1,174 +1,262 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/state/plc_controller.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
-import '../../../../data/mock/plc_data.dart';
+import '../../../../core/utils/format.dart';
+import '../../../../core/utils/time.dart';
+import '../../../../data/api/api_exception.dart';
 import '../../../../data/models/machine.dart';
 import '../../../../data/models/plc.dart';
+import '../../../../data/models/plc_api_models.dart';
 import '../../../widgets/app_button.dart';
 import '../../../widgets/app_card.dart';
-import '../../../widgets/app_checkbox.dart';
+import '../../../widgets/app_toast.dart';
 import '../../../widgets/responsive_grid.dart';
 import '../../../widgets/status_badge.dart';
-import '../../../widgets/text_link.dart';
-import 'plc_connection_button.dart';
+import 'add_plc_sheet.dart';
+import 'live_tags_table.dart';
+import 'plc_list.dart';
 
-MachineStatus _tone(PlcStatus s) => switch (s) {
+MachineStatus plcTone(PlcStatus s) => switch (s) {
   PlcStatus.connected => MachineStatus.run,
   PlcStatus.connecting => MachineStatus.pause,
   PlcStatus.error => MachineStatus.stop,
   PlcStatus.disconnected => MachineStatus.offline,
 };
 
-/// Detalle del PLC: estado, estadísticas y tags a grabar.
-class PlcDetail extends StatelessWidget {
+/// "hace 5 min", "hace 2 h", "hace 3 d".
+String _ago(DateTime t) {
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return 'hace un momento';
+  if (d.inHours < 1) return 'hace ${d.inMinutes} min';
+  if (d.inDays < 1) return 'hace ${d.inHours} h';
+  return 'hace ${d.inDays} d';
+}
+
+/// Diálogo de confirmación simple (Cancelar / [confirm]).
+Future<bool> confirmDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String confirm,
+  bool danger = false,
+}) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      backgroundColor: AppColors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      title: Text(title, style: AppText.sans(size: 17, weight: FontWeight.w700)),
+      content: Text(
+        message,
+        style: AppText.sans(size: 14, color: AppColors.inkMuted, height: 1.4),
+      ),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      actions: [
+        AppButton(
+          label: 'Cancelar',
+          variant: AppButtonVariant.outline,
+          onPressed: () => Navigator.of(c).pop(false),
+        ),
+        AppButton(
+          label: confirm,
+          variant: danger ? AppButtonVariant.danger : AppButtonVariant.primary,
+          onPressed: () => Navigator.of(c).pop(true),
+        ),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
+/// Detalle de un PLC: estado, datos de conexión, acciones y tags en vivo.
+class PlcDetail extends StatefulWidget {
   const PlcDetail({super.key, required this.plcId});
 
   final String plcId;
 
   @override
-  Widget build(BuildContext context) {
-    final plc = PlcScope.of(context);
-    final d = plc.device(plcId);
-    final r = plc.runtime[plcId]!;
-    final tags = plc.tagsByPlc[plcId]!;
-    final connected = r.status == PlcStatus.connected;
-    final pad = context.isSm ? 18.0 : 16.0;
+  State<PlcDetail> createState() => _PlcDetailState();
+}
 
-    // Agrupa tags por máquina
-    final groups = <String, List<PlcTag>>{};
-    for (final t in tags) {
-      groups.putIfAbsent(t.machine, () => []).add(t);
+class _PlcDetailState extends State<PlcDetail> {
+  bool _busy = false;
+
+  Future<void> _run(
+    Future<void> Function() action, {
+    required String ok,
+    String? okDescription,
+  }) async {
+    setState(() => _busy = true);
+    try {
+      await action();
+      // Global: al quitar el PLC este widget desaparece antes del aviso.
+      AppToast.successGlobal(ok, description: okDescription);
+    } on ApiException catch (e) {
+      AppToast.errorGlobal('No se pudo completar', description: e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
+  }
 
-    final stats = [
-      ('Latencia', connected && r.latency != null ? '${r.latency} ms' : '—'),
-      ('Variables', '${tags.length}'),
-      ('Seleccionadas', '${r.selected.length} / ${tags.length}'),
-      ('Última lectura', connected ? 'hace 1 s' : '—'),
-    ];
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = PlcScope.of(context);
+    final p = ctrl.plc(widget.plcId);
+    if (p == null) return const SizedBox.shrink();
+    final pad = context.isSm ? 18.0 : 16.0;
+    final s7 = p.transport == PlcTransport.s7comm;
 
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
+          spacing: 10,
           runSpacing: 6,
           children: [
             Text(
-              d.name,
-              style: AppText.sans(size: 19, weight: FontWeight.w700),
+              p.displayName,
+              style: AppText.sans(
+                size: context.isSm ? 20 : 18,
+                weight: FontWeight.w700,
+              ),
             ),
-            StatusBadge(status: _tone(r.status), label: r.status.label),
+            StatusBadge(status: plcTone(p.status), label: p.status.label),
+            if (p.transport != null) TransportChip(p.transport!),
           ],
         ),
         const SizedBox(height: 4),
-        Text.rich(
-          TextSpan(
-            style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
-            children: [
-              TextSpan(
-                text: d.ip,
-                style: AppText.mono(size: 12.5, color: AppColors.inkMuted),
-              ),
-              TextSpan(
-                text:
-                    ' · ${d.model} · Rack ${d.rack} · Slot ${d.slot} · S7 / ISO-on-TCP',
-              ),
-            ],
-          ),
+        SelectableText(
+          p.endpoint ?? p.host ?? p.id,
+          style: AppText.mono(size: 12.5, color: AppColors.inkMuted),
         ),
       ],
     );
-    final button = PlcConnectionButton(plcId: plcId, size: AppButtonSize.md);
+
+    final actions = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        AppButton(
+          label: 'Reconectar',
+          size: AppButtonSize.sm,
+          variant: AppButtonVariant.outline,
+          icon: const Icon(LucideIcons.refreshCw),
+          onPressed: _busy
+              ? null
+              : () => _run(
+                  () => ctrl.reconnect(p.id),
+                  ok: 'Reconectando ${p.displayName}',
+                ),
+        ),
+        AppButton(
+          label: 'Editar',
+          size: AppButtonSize.sm,
+          variant: AppButtonVariant.outline,
+          icon: const Icon(LucideIcons.pencil),
+          onPressed: _busy ? null : () => showPlcForm(context, edit: p),
+        ),
+        AppButton(
+          label: 'Quitar',
+          size: AppButtonSize.sm,
+          variant: AppButtonVariant.outlineDanger,
+          icon: const Icon(LucideIcons.trash2),
+          onPressed: _busy
+              ? null
+              : () async {
+                  final yes = await confirmDialog(
+                    context,
+                    title: 'Quitar ${p.displayName}',
+                    message:
+                        'Se cierra la conexión y el servidor olvida sus variables y permisos de escritura. Puede volver a agregarlo después.',
+                    confirm: 'Quitar PLC',
+                    danger: true,
+                  );
+                  if (yes) {
+                    await _run(
+                      () => ctrl.removePlc(p.id),
+                      ok: 'PLC quitado',
+                      okDescription: p.displayName,
+                    );
+                  }
+                },
+        ),
+      ],
+    );
+
+    final since = p.status == PlcStatus.connected ? p.connectedSince : null;
+    final stats = [
+      ('CPU', p.model ?? '—'),
+      ('Familia', p.family ?? (s7 ? 'S7 (S7comm)' : '—')),
+      (
+        'Conectado desde',
+        since == null ? '—' : '${formatClock(since)} · ${_ago(since)}',
+      ),
+      ('Variables', formatNumber(ctrl.tagCountOf(p.id))),
+      (
+        'Conexión',
+        s7
+            ? 'S7comm · ${p.rack ?? 0}/${p.slot ?? 1}'
+            : 'OPC UA · ${p.port ?? 4840}',
+      ),
+      (
+        'Lectura',
+        [
+          p.readMode ?? '—',
+          if (p.samplingMs != null) '${p.samplingMs} ms',
+        ].join(' · '),
+      ),
+      ('Mensajes', p.messages == null ? '—' : formatNumber(p.messages!)),
+      ('Reconexiones', '${p.reconnects ?? 0}'),
+    ];
+
+    final showError =
+        p.error != null &&
+        (p.status == PlcStatus.error || p.status == PlcStatus.disconnected);
 
     return AppCard(
-      clip: true,
+      padding: EdgeInsets.all(pad),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: EdgeInsets.all(pad),
-            child: context.isSm
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: title),
-                      const SizedBox(width: 12),
-                      button,
-                    ],
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [title, const SizedBox(height: 12), button],
-                  ),
-          ),
-          // Estadísticas: 2 columnas · sm: 4
-          Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              border: Border.symmetric(
-                horizontal: BorderSide(color: AppColors.line),
-              ),
-            ),
-            child: ResponsiveGrid(
-              columns: context.isSm ? 4 : 2,
-              gap: 0,
+          if (context.isMd)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final (label, value) in stats)
-                  Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: pad,
-                      vertical: 10,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(label.toUpperCase(), style: AppText.overline()),
-                        const SizedBox(height: 2),
-                        Text(
-                          value,
-                          style: AppText.mono(
-                            size: 14,
-                            weight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                Expanded(child: title),
+                const SizedBox(width: 12),
+                actions,
               ],
-            ),
-          ),
-          if (r.status == PlcStatus.error)
+            )
+          else ...[
+            title,
+            const SizedBox(height: 12),
+            actions,
+          ],
+          if (showError) ...[
+            const SizedBox(height: 14),
             Container(
-              margin: EdgeInsets.fromLTRB(pad, 16, pad, 0),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppColors.stopSoft,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: AppColors.stop.withValues(alpha: 0.25),
-                ),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 1),
-                    child: Icon(
-                      LucideIcons.triangleAlert,
-                      size: 16,
-                      color: AppColors.stopStrong,
-                    ),
+                  const Icon(
+                    LucideIcons.triangleAlert,
+                    size: 16,
+                    color: AppColors.stop,
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '${r.error}. Revise el cable de red o la configuración de IP y pulse «Reintentar».',
+                      p.error!,
                       style: AppText.sans(
                         size: 12.5,
                         color: AppColors.stopStrong,
@@ -178,284 +266,45 @@ class PlcDetail extends StatelessWidget {
                 ],
               ),
             ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(pad, 16, pad, 8),
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                Text(
-                  'Datos del PLC a grabar',
-                  style: AppText.sans(size: 14, weight: FontWeight.w700),
+          ],
+          const SizedBox(height: 16),
+          ResponsiveGrid(
+            columns: context.isXl ? 4 : 2,
+            gap: 10,
+            children: [
+              for (final (label, value) in stats)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label.toUpperCase(),
+                        style: AppText.overline(size: 10.5),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        value,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.mono(size: 13, weight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
                 ),
-                Wrap(
-                  spacing: 16,
-                  children: [
-                    TextLink(
-                      label: 'Seleccionar todo',
-                      size: 12.5,
-                      bold: true,
-                      onTap: () =>
-                          plc.setSelection(plcId, tags.map((t) => t.id)),
-                    ),
-                    TextLink(
-                      label: 'Ninguna',
-                      size: 12.5,
-                      color: AppColors.inkMuted,
-                      hoverColor: AppColors.ink,
-                      underline: false,
-                      onTap: () => plc.setSelection(plcId, const []),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+            ],
           ),
-          _TagsTable(
-            pad: pad,
-            groups: groups,
-            runtime: r,
-            connected: connected,
-            onToggle: (id) => plc.toggleTag(plcId, id),
-            onToggleGroup: (ids) {
-              final all = ids.every(r.selected.contains);
-              plc.setSelection(
-                plcId,
-                all
-                    ? r.selected.where((id) => !ids.contains(id)).toList()
-                    : {...r.selected, ...ids},
-              );
-            },
-          ),
-          Container(
-            padding: EdgeInsets.symmetric(horizontal: pad, vertical: 12),
-            decoration: const BoxDecoration(
-              border: Border(top: BorderSide(color: AppColors.line)),
-            ),
-            child: Text(
-              connected
-                  ? 'Las variables marcadas se graban cada ${plc.interval} s mientras el grabado esté activo.'
-                  : 'Puede elegir las variables antes de conectar; los valores aparecen al establecer la conexión.',
-              style: AppText.sans(size: 12, color: AppColors.inkMuted),
-            ),
-          ),
+          const SizedBox(height: 20),
+          LiveTagsTable(key: ValueKey(p.id), plc: p),
         ],
       ),
-    );
-  }
-}
-
-/// Tabla de tags agrupada por máquina (con fila de grupo a todo el ancho).
-class _TagsTable extends StatelessWidget {
-  const _TagsTable({
-    required this.pad,
-    required this.groups,
-    required this.runtime,
-    required this.connected,
-    required this.onToggle,
-    required this.onToggleGroup,
-  });
-
-  final double pad;
-  final Map<String, List<PlcTag>> groups;
-  final PlcRuntime runtime;
-  final bool connected;
-  final ValueChanged<String> onToggle;
-  final ValueChanged<List<String>> onToggleGroup;
-
-  static const _minWidth = 700.0;
-  static const _addrW = 240.0;
-  static const _typeW = 70.0;
-  static const _valueW = 110.0;
-  static const _unitW = 70.0;
-
-  @override
-  Widget build(BuildContext context) {
-    final checkW = pad + 16 + 12;
-    final head = AppText.overline();
-    final text = AppText.sans(size: 12.5);
-
-    return LayoutBuilder(
-      builder: (context, c) {
-        final width = math.max(c.maxWidth, _minWidth);
-        final varW = width - checkW - _addrW - _typeW - _valueW - _unitW - pad;
-
-        Widget row(
-          List<Widget> cells, {
-          Color? bg,
-          Color border = AppColors.lineSoft,
-          double vPad = 8,
-        }) => Container(
-          decoration: BoxDecoration(
-            color: bg,
-            border: Border(top: BorderSide(color: border)),
-          ),
-          padding: EdgeInsets.symmetric(vertical: vPad),
-          child: Row(children: cells),
-        );
-
-        Widget cell(
-          double w,
-          Widget child, {
-          bool right = false,
-          double r = 12,
-        }) => SizedBox(
-          width: w,
-          child: Padding(
-            padding: EdgeInsets.only(left: 12, right: r),
-            child: Align(
-              alignment: right ? Alignment.centerRight : Alignment.centerLeft,
-              child: child,
-            ),
-          ),
-        );
-
-        Widget check(Widget child) => SizedBox(
-          width: checkW,
-          child: Padding(
-            padding: EdgeInsets.only(left: pad - 4),
-            child: Align(alignment: Alignment.centerLeft, child: child),
-          ),
-        );
-
-        final rows = <Widget>[
-          row(
-            [
-              check(const SizedBox.shrink()),
-              cell(varW, Text('VARIABLE', style: head)),
-              cell(_addrW, Text('DIRECCIÓN', style: head)),
-              cell(_typeW, Text('TIPO', style: head)),
-              cell(
-                _valueW,
-                Text('VALOR ACTUAL', style: head, softWrap: false),
-                right: true,
-              ),
-              cell(_unitW + pad, Text('UNIDAD', style: head), r: pad),
-            ],
-            bg: AppColors.surface,
-            border: Colors.transparent,
-            vPad: 10,
-          ),
-        ];
-
-        for (final entry in groups.entries) {
-          final ids = entry.value.map((t) => t.id).toList();
-          final allSel = ids.every(runtime.selected.contains);
-          rows.add(
-            row([
-              check(
-                AppCheckbox(
-                  checked: allSel,
-                  onChanged: () => onToggleGroup(ids),
-                  semanticLabel:
-                      'Seleccionar todas las variables de ${entry.key}',
-                ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 12),
-                  child: Text(
-                    entry.key,
-                    style: text.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-            ], border: AppColors.line),
-          );
-          for (final t in entry.value) {
-            final sel = runtime.selected.contains(t.id);
-            final v = runtime.values[t.id];
-            final isBool = t.dataType == 'BOOL';
-            final valueColor = !connected || v == null
-                ? AppColors.inkFaint
-                : isBool
-                ? (v >= 1 ? AppColors.run : AppColors.stop)
-                : AppColors.ink;
-            rows.add(
-              row([
-                check(
-                  AppCheckbox(
-                    checked: sel,
-                    onChanged: () => onToggle(t.id),
-                    semanticLabel: 'Grabar ${t.name} de ${t.machine}',
-                  ),
-                ),
-                cell(
-                  varW,
-                  Text(
-                    t.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: text,
-                  ),
-                ),
-                cell(
-                  _addrW,
-                  Text(
-                    t.address,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.mono(size: 11.5, color: AppColors.inkMuted),
-                  ),
-                ),
-                cell(
-                  _typeW,
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Text(
-                      t.dataType,
-                      style: AppText.mono(size: 11, color: AppColors.inkMuted),
-                    ),
-                  ),
-                ),
-                cell(
-                  _valueW,
-                  Text(
-                    connected && v != null
-                        ? formatTagValue(v, t.dataType, t.decimals)
-                        : '—',
-                    softWrap: false,
-                    style: AppText.mono(
-                      size: 12.5,
-                      weight: FontWeight.w600,
-                      color: valueColor,
-                    ),
-                  ),
-                  right: true,
-                ),
-                cell(
-                  _unitW + pad,
-                  Text(t.unit, style: text.copyWith(color: AppColors.inkMuted)),
-                  r: pad,
-                ),
-              ], bg: sel ? AppColors.primarySoft.withValues(alpha: 0.4) : null),
-            );
-          }
-        }
-
-        return Scrollbar(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SizedBox(
-              width: width,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: rows,
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }

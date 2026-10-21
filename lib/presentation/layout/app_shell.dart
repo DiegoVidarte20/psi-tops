@@ -5,6 +5,7 @@ import '../../core/responsive/breakpoints.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text.dart';
 import '../routes/app_routes.dart';
+import 'section_nav.dart';
 import 'sidebar.dart';
 
 /// Layout común de las 5 secciones (equivale a AppLayout.tsx).
@@ -22,7 +23,11 @@ class AppShell extends StatelessWidget {
     final currentRoute =
         ModalRoute.of(context)?.settings.name ?? AppRoutes.plantView;
     final width = context.screenWidth;
-    final content = _MainContent(child: child);
+    final content = _MainContent(
+      currentRoute: currentRoute,
+      onNavigate: (r) => _go(context, currentRoute, r),
+      child: child,
+    );
 
     if (width >= Breakpoints.lg) {
       return Scaffold(
@@ -97,8 +102,14 @@ class AppShell extends StatelessWidget {
 }
 
 class _MainContent extends StatelessWidget {
-  const _MainContent({required this.child});
+  const _MainContent({
+    required this.currentRoute,
+    required this.onNavigate,
+    required this.child,
+  });
 
+  final String currentRoute;
+  final void Function(String route) onNavigate;
   final Widget child;
 
   @override
@@ -111,7 +122,14 @@ class _MainContent extends StatelessWidget {
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1480),
-          child: child,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SectionNav(currentRoute: currentRoute, onNavigate: onNavigate),
+              const SizedBox(height: 20),
+              child,
+            ],
+          ),
         ),
       ),
     );
