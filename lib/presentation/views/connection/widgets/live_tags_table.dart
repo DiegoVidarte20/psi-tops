@@ -31,6 +31,15 @@ String formatTagValue(Object? v, {String? type}) {
   return v.toString();
 }
 
+/// Hora de una lectura: "14:32:10" si es de hoy, "21/10 14:32" si no.
+String formatTagTime(DateTime t) {
+  final now = DateTime.now();
+  if (t.year == now.year && t.month == now.month && t.day == now.day) {
+    return formatClock(t);
+  }
+  return '${pad2(t.day)}/${pad2(t.month)} ${formatClock(t, withSeconds: false)}';
+}
+
 /// Tags de un PLC con su valor en vivo, agrupados por Data Block y, dentro,
 /// por estructura ("Data.Real32[0]"), con grupos plegables.
 /// Ancho: tabla de 4 columnas. Angosto (celular): filas de 2 líneas.
@@ -100,6 +109,9 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
       ..sort((a, b) => a.name.compareTo(b.name));
     final collapseSections = !searching && all.length > _expandUpTo;
 
+    // PLC sin conexión pero con datos: se muestran los últimos valores.
+    final stale = widget.plc.status != PlcStatus.connected && all.isNotEmpty;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -167,6 +179,13 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
           ],
         ),
         const SizedBox(height: 12),
+        if (stale) ...[
+          _StaleBanner(
+            status: widget.plc.status,
+            lastAt: ctrl.lastValueOf(widget.plc.id),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (all.isEmpty)
           _Empty(plc: widget.plc)
         else if (visible.isEmpty)
@@ -200,8 +219,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
                   if (s.name.isNotEmpty) {
                     final key = 'sec|${b.name}|${s.name}';
                     secOpen =
-                        searching ||
-                        _isOpen(key, byDefault: !collapseSections);
+                        searching || _isOpen(key, byDefault: !collapseSections);
                     final open = secOpen;
                     rows.add(
                       _SectionRow(
@@ -214,7 +232,11 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
                   }
                   if (!secOpen) continue;
                   for (final t in s.tags) {
-                    rows.add(wide ? _WideRow(tag: t) : _NarrowRow(tag: t));
+                    rows.add(
+                      wide
+                          ? _WideRow(tag: t, stale: stale)
+                          : _NarrowRow(tag: t, stale: stale),
+                    );
                   }
                 }
               }
@@ -461,10 +483,13 @@ class _Tappable extends StatelessWidget {
 }
 
 class _Value extends StatelessWidget {
-  const _Value(this.tag, {this.size = 13});
+  const _Value(this.tag, {this.size = 13, this.stale = false});
 
   final LiveTag tag;
   final double size;
+
+  /// true = último valor conocido (PLC sin conexión): se muestra en gris.
+  final bool stale;
 
   @override
   Widget build(BuildContext context) {
@@ -473,7 +498,7 @@ class _Value extends StatelessWidget {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
         decoration: BoxDecoration(
-          color: v ? AppColors.runSoft : AppColors.offlineSoft,
+          color: v && !stale ? AppColors.runSoft : AppColors.offlineSoft,
           borderRadius: BorderRadius.circular(999),
         ),
         child: Text(
@@ -481,7 +506,9 @@ class _Value extends StatelessWidget {
           style: AppText.mono(
             size: size - 1.5,
             weight: FontWeight.w600,
-            color: v ? AppColors.runStrong : AppColors.offlineStrong,
+            color: stale
+                ? AppColors.inkMuted
+                : (v ? AppColors.runStrong : AppColors.offlineStrong),
           ),
         ),
       );
@@ -494,19 +521,86 @@ class _Value extends StatelessWidget {
       style: AppText.mono(
         size: size,
         weight: FontWeight.w600,
-        color: v == null ? AppColors.inkFaint : AppColors.ink,
+        color: v == null
+            ? AppColors.inkFaint
+            : (stale ? AppColors.inkMuted : AppColors.ink),
       ),
     );
   }
 }
 
-String _time(LiveTag t) =>
-    t.timestamp == null ? '—' : formatClock(t.timestamp!);
+/// Hora de la lectura. En vivo solo la hora (como antes); si es un último
+/// valor (PLC sin conexión) se agrega la fecha cuando no es de hoy.
+String _time(LiveTag t, {bool stale = false}) => t.timestamp == null
+    ? '—'
+    : (stale ? formatTagTime(t.timestamp!) : formatClock(t.timestamp!));
+
+/// Aviso arriba de la tabla cuando el PLC no está conectado.
+class _StaleBanner extends StatelessWidget {
+  const _StaleBanner({required this.status, required this.lastAt});
+
+  final PlcStatus status;
+  final DateTime? lastAt;
+
+  @override
+  Widget build(BuildContext context) {
+    final what = status == PlcStatus.connecting
+        ? 'Reconectando'
+        : 'PLC desconectado';
+    final when = lastAt == null ? '' : ' (${formatTagTime(lastAt!)})';
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.offlineSoft,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: AppColors.line),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 1),
+              child: Icon(
+                LucideIcons.history,
+                size: 16,
+                color: AppColors.offlineStrong,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '$what · mostrando últimos valores$when',
+                    style: AppText.sans(
+                      size: 12.5,
+                      weight: FontWeight.w600,
+                      color: AppColors.offlineStrong,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Se actualizan solos cuando vuelva la conexión.',
+                    style: AppText.sans(size: 12, color: AppColors.inkMuted),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _WideRow extends StatelessWidget {
-  const _WideRow({required this.tag});
+  const _WideRow({required this.tag, this.stale = false});
 
   final LiveTag tag;
+  final bool stale;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -540,12 +634,15 @@ class _WideRow extends StatelessWidget {
         ),
         Expanded(
           flex: 3,
-          child: Align(alignment: Alignment.centerRight, child: _Value(tag)),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: _Value(tag, stale: stale),
+          ),
         ),
         Expanded(
           flex: 2,
           child: Text(
-            _time(tag),
+            _time(tag, stale: stale),
             textAlign: TextAlign.right,
             style: AppText.mono(size: 12, color: AppColors.inkMuted),
           ),
@@ -556,9 +653,10 @@ class _WideRow extends StatelessWidget {
 }
 
 class _NarrowRow extends StatelessWidget {
-  const _NarrowRow({required this.tag});
+  const _NarrowRow({required this.tag, this.stale = false});
 
   final LiveTag tag;
+  final bool stale;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -590,10 +688,10 @@ class _NarrowRow extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            _Value(tag, size: 14),
+            _Value(tag, size: 14, stale: stale),
             const SizedBox(height: 2),
             Text(
-              _time(tag),
+              _time(tag, stale: stale),
               style: AppText.mono(size: 11, color: AppColors.inkFaint),
             ),
           ],

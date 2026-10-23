@@ -156,7 +156,8 @@ class _ConnectionBodyState extends State<_ConnectionBody> {
     );
 
     final Widget content;
-    if (!ctrl.loaded) {
+    // Con datos guardados en el dispositivo se muestran sin esperar a la API.
+    if (!ctrl.loaded && plcs.isEmpty) {
       content = const _Loading();
     } else if (plcs.isEmpty) {
       content = _EmptyState(onAdd: _add);

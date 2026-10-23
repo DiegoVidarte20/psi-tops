@@ -262,6 +262,22 @@ class PlcInfo {
     publishingMs: publishingMs,
   );
 
+  /// Datos fijos del PLC para guardarlos en el dispositivo (sin estado: al
+  /// abrir la app se muestra como desconectado hasta que responda la API).
+  /// Usa las mismas claves que lee [PlcInfo.fromJson].
+  Map<String, dynamic> toCacheJson() => {
+    'plc_id': id,
+    'host': ?host,
+    'puerto': ?port,
+    if (transport != null) 'transporte': transport!.apiValue,
+    'endpoint': ?endpoint,
+    'nombre': ?name,
+    'modelo': ?model,
+    'familia': ?family,
+    'rack': ?rack,
+    'slot': ?slot,
+  };
+
   /// `GET /plcs` -> `{"plcs": [...] | {id: {...}}, "ids": [...]}`.
   static List<PlcInfo> listFrom(Object? body) {
     Object? raw = body;
@@ -401,17 +417,69 @@ class LiveTag {
   }
 
   /// Aplica un cambio de valor recibido por el WebSocket.
-  LiveTag update(LiveTag o) => LiveTag(
-    plcId: plcId,
-    name: name,
-    value: o.value,
-    type: o.type ?? type,
-    timestamp: o.timestamp ?? DateTime.now(),
-    deltaMs: o.deltaMs ?? deltaMs,
-    nodeId: o.nodeId ?? nodeId,
-    address: o.address ?? address,
-    db: o.db ?? db,
-  );
+  /// Si llega sin valor (`null`) se conserva el último valor y su hora.
+  LiveTag update(LiveTag o) {
+    final keep = o.value == null && value != null;
+    return LiveTag(
+      plcId: plcId,
+      name: name,
+      value: keep ? value : o.value,
+      type: o.type ?? type,
+      timestamp: keep ? timestamp : (o.timestamp ?? DateTime.now()),
+      deltaMs: o.deltaMs ?? deltaMs,
+      nodeId: o.nodeId ?? nodeId,
+      address: o.address ?? address,
+      db: o.db ?? db,
+    );
+  }
+
+  /// Une lo que trae un refresco (REST, snapshot o caché) sobre este tag sin
+  /// perder el último valor: si [o] viene sin valor se queda el de antes.
+  /// Si [o] no trae hora y el valor no cambió, se conserva la hora anterior.
+  LiveTag keepLast(LiveTag o) {
+    final keep = o.value == null && value != null;
+    return LiveTag(
+      plcId: plcId,
+      name: name,
+      value: keep ? value : o.value,
+      type: o.type ?? type,
+      timestamp: keep
+          ? timestamp
+          : (o.timestamp ??
+                (o.value == value ? timestamp : null) ??
+                DateTime.now()),
+      deltaMs: o.deltaMs ?? deltaMs,
+      nodeId: o.nodeId ?? nodeId,
+      address: o.address ?? address,
+      db: o.db ?? db,
+    );
+  }
+
+  /// Para guardar el último valor en el dispositivo (ver `TagCache`).
+  /// Usa las mismas claves que lee [LiveTag.fromJson].
+  Map<String, dynamic> toCacheJson() => {
+    'plc': plcId,
+    'tag': name,
+    'value': _jsonSafe(value),
+    'type': ?type,
+    if (timestamp != null) 'timestamp': timestamp!.toUtc().toIso8601String(),
+    'delta_ms': ?deltaMs,
+    'node_id': ?nodeId,
+    'address': ?address,
+    'db': ?db,
+  };
+
+  static Object? _jsonSafe(Object? v) {
+    if (v == null || v is num || v is bool || v is String) {
+      if (v is double && (v.isNaN || v.isInfinite)) return v.toString();
+      return v;
+    }
+    if (v is List) return [for (final e in v) _jsonSafe(e)];
+    if (v is Map) {
+      return {for (final e in v.entries) '${e.key}': _jsonSafe(e.value)};
+    }
+    return v.toString();
+  }
 
   /// `GET /tags` -> `{"plc": null, "tags": [...] | {"plc|tag": {...}}}`.
   static List<LiveTag> listFrom(Object? body, {String? plcId}) {
@@ -429,11 +497,7 @@ class LiveTag {
           if (e.value is Map)
             LiveTag.fromJson(e.value as Map, plcId: plcId, key: '${e.key}')
           else
-            LiveTag.fromJson(
-              {'value': e.value},
-              plcId: plcId,
-              key: '${e.key}',
-            ),
+            LiveTag.fromJson({'value': e.value}, plcId: plcId, key: '${e.key}'),
       ];
     }
     return const [];
@@ -523,7 +587,9 @@ class ImportTag {
   String get address => isBool ? '${offset.toInt()}.$bit' : '${offset.toInt()}';
 
   String get typeLabel =>
-      type.toUpperCase().startsWith('STRING') && length > 0 && !type.contains('[')
+      type.toUpperCase().startsWith('STRING') &&
+          length > 0 &&
+          !type.contains('[')
       ? '${type.toUpperCase()}[$length]'
       : type.toUpperCase();
 

@@ -49,7 +49,10 @@ Future<bool> confirmDialog(
       backgroundColor: AppColors.white,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      title: Text(title, style: AppText.sans(size: 17, weight: FontWeight.w700)),
+      title: Text(
+        title,
+        style: AppText.sans(size: 17, weight: FontWeight.w700),
+      ),
       content: Text(
         message,
         style: AppText.sans(size: 14, color: AppColors.inkMuted, height: 1.4),
@@ -189,13 +192,17 @@ class _PlcDetailState extends State<PlcDetail> {
     );
 
     final since = p.status == PlcStatus.connected ? p.connectedSince : null;
+    final lastAt = ctrl.lastValueOf(p.id);
     final stats = [
       ('CPU', p.model ?? '—'),
       ('Familia', p.family ?? (s7 ? 'S7 (S7comm)' : '—')),
-      (
-        'Conectado desde',
-        since == null ? '—' : '${formatClock(since)} · ${_ago(since)}',
-      ),
+      if (p.status == PlcStatus.connected || lastAt == null)
+        (
+          'Conectado desde',
+          since == null ? '—' : '${formatClock(since)} · ${_ago(since)}',
+        )
+      else
+        ('Último dato', '${formatTagTime(lastAt)} · ${_ago(lastAt)}'),
       ('Variables', formatNumber(ctrl.tagCountOf(p.id))),
       (
         'Conexión',

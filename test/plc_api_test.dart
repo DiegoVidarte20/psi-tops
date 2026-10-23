@@ -116,7 +116,8 @@ void main() {
     test('formato de valores por tipo', () {
       expect(formatTagValue(500, type: 'TIME'), '500 ms');
       expect(formatTagValue(22.5, type: 'Float'), '22,5');
-      expect(formatTagValue(17004456, type: 'UInt32'), '17 004 456');
+      // Miles con espacio que no se corta (\u00A0), como en toda la app.
+      expect(formatTagValue(17004456, type: 'UInt32'), '17\u00A0004\u00A0456');
       expect(formatTagValue(true, type: 'Boolean'), 'ON');
       expect(formatTagValue('Alarma REAL32', type: 'STRING'), 'Alarma REAL32');
       expect(formatTagValue(null), '—');

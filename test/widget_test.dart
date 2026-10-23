@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:psi_tops/core/theme/app_colors.dart';
 import 'package:psi_tops/main.dart';
+import 'package:psi_tops/presentation/layout/app_logo.dart';
+import 'package:psi_tops/presentation/views/connection/widgets/add_plc_sheet.dart';
 import 'package:psi_tops/presentation/layout/section_nav.dart';
 import 'package:psi_tops/presentation/layout/sidebar.dart';
 import 'package:psi_tops/presentation/views/history/widgets/shift_hours_panel.dart';
@@ -56,7 +58,9 @@ void main() {
 
       // Sidebar fijo: espacio del logo + grupo "Planta de tops" (cerrado)
       expect(find.byIcon(LucideIcons.menu), findsNothing);
-      expect(find.text('Su logo aquí'), findsOneWidget);
+      // Ya hay logo (assets/images/logo.png): se muestra la imagen.
+      expect(find.byType(AppLogo), findsOneWidget);
+      expect(find.text('Su logo aquí'), findsNothing);
       expect(find.text('Monitoreo de\nproducción'), findsNothing);
       expect(inSidebar('Planta de tops'), findsOneWidget);
       expect(inSidebar('Vista de planta'), findsNothing);
@@ -170,7 +174,9 @@ void main() {
       expect(drawer, findsOneWidget);
       expect(tester.getTopLeft(drawer).dx, 0); // pegado al borde izquierdo
       expect(tester.getSize(drawer).width, lessThanOrEqualTo(272));
-      expect(find.text('Su logo aquí'), findsOneWidget);
+      // Ya hay logo (assets/images/logo.png): se muestra la imagen.
+      expect(find.byType(AppLogo), findsOneWidget);
+      expect(find.text('Su logo aquí'), findsNothing);
 
       await tester.tap(inSidebar('Planta de tops'));
       await tester.pumpAndSettle();
@@ -652,7 +658,7 @@ void main() {
       await openConn(tester, const Size(1440, 900));
       expect(find.text('Todavía no hay PLC'), findsOneWidget);
       expect(find.text('Agregar el primer PLC'), findsOneWidget);
-      expect(find.text('0 / 0'), findsOneWidget); // sidebar
+      expect(inSidebar('0 / 0'), findsOneWidget); // sidebar
       expect(find.text('En línea'), findsWidgets); // servidor (WS simulado)
       expect(tester.takeException(), isNull);
     });
@@ -660,7 +666,7 @@ void main() {
     testWidgets('web: los 2 S7-1500 con estado y variables', (tester) async {
       await openConn(tester, const Size(1440, 900), demoServer());
       expect(find.text('PLC Siemens'), findsOneWidget);
-      expect(find.text('1 / 2'), findsOneWidget); // sidebar
+      expect(inSidebar('1 / 2'), findsOneWidget); // sidebar
       // lista: IP · familia · tags, y estado de cada uno
       expect(find.text('192.168.0.1 · S7-1500 · 4 tags'), findsOneWidget);
       expect(find.text('192.168.0.3 · S7-1500 · 1 tags'), findsOneWidget);
@@ -670,9 +676,9 @@ void main() {
       expect(find.text('CPU 1516-3 PN/DP'), findsOneWidget);
       expect(find.text('S7-1500'), findsOneWidget);
       expect(find.text('subscription · 1000 ms'), findsOneWidget);
-      expect(find.text('94 894'), findsOneWidget);
+      expect(find.text('94\u00A0894'), findsOneWidget); // miles con \u00A0
       final list = tester.getRect(find.text('PLC Siemens'));
-      final detail = tester.getRect(find.text('Variables del PLC'));
+      final detail = tester.getRect(find.textContaining('Variables del PLC'));
       expect(detail.left, greaterThan(list.left + 350));
       // variables: DB -> estructura -> tag, con su valor
       expect(find.text('DB_OPCUA_Test'), findsOneWidget);
@@ -682,7 +688,7 @@ void main() {
       expect(find.text('500 ms'), findsOneWidget);
       expect(find.text('ON'), findsOneWidget);
       expect(find.text('var_plc2'), findsOneWidget);
-      expect(find.text('1 200'), findsOneWidget);
+      expect(find.text('1\u00A0200'), findsOneWidget);
       // plegar la estructura oculta sus tags
       await tester.tap(find.text('Data.Real32[0]'));
       await tester.pump();
@@ -740,12 +746,12 @@ void main() {
         const SocketStatus('192.168.0.3', PlcStatus.connected, 'conectado'),
       );
       await settle(tester);
-      expect(find.text('2 / 2'), findsOneWidget);
+      expect(inSidebar('2 / 2'), findsOneWidget);
 
       socket.emit(const SocketPlcRemoved('192.168.0.3'));
       await settle(tester);
       expect(find.text('192.168.0.3'), findsNothing);
-      expect(find.text('1 / 1'), findsOneWidget);
+      expect(inSidebar('1 / 1'), findsOneWidget);
     });
 
     testWidgets('PLC desconectado muestra el motivo', (tester) async {
@@ -848,13 +854,13 @@ void main() {
       expect(find.text('Reintentar'), findsOneWidget);
     });
 
-    testWidgets('móvil: apilado y el formulario a pantalla completa', (
+    testWidgets('móvil: apilado y el formulario en ventana con márgenes', (
       tester,
     ) async {
       await openConn(tester, const Size(390, 844), demoServer());
       expect(tester.takeException(), isNull);
       final list = tester.getRect(find.text('PLC Siemens'));
-      final detail = tester.getRect(find.text('Variables del PLC'));
+      final detail = tester.getRect(find.textContaining('Variables del PLC'));
       expect(detail.top, greaterThan(list.bottom));
 
       await tester.ensureVisible(find.text('192.168.0.3'));
@@ -867,8 +873,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Agregar PLC'));
       await tester.pumpAndSettle();
-      // ventana centrada con márgenes (no pantalla completa)
-      final dialog = tester.getRect(find.byType(Dialog));
+      // ventana centrada con márgenes (no pantalla completa). Se mide el
+      // formulario: la caja del Dialog incluye el margen (insetPadding).
+      final dialog = tester.getRect(find.byType(PlcForm));
       expect(dialog.width, lessThan(390));
       expect(dialog.height, lessThan(844));
       // clic fuera la cierra
