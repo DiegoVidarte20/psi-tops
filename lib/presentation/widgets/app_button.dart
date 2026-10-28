@@ -85,7 +85,7 @@ class _AppButtonState extends State<AppButton> {
           border: null,
         ),
         AppButtonVariant.ghost => (
-          bg: Colors.transparent,
+          bg: AppColors.surface.withValues(alpha: 0),
           hoverBg: AppColors.surface,
           fg: _hover ? AppColors.ink : AppColors.inkMuted,
           border: null,

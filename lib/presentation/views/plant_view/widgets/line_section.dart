@@ -38,26 +38,13 @@ class LineSection extends StatelessWidget {
             spacing: 16,
             runSpacing: 4,
             children: [
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.end,
-                spacing: 12,
-                runSpacing: 2,
-                children: [
-                  Text(
-                    line.name,
-                    style: AppText.sans(size: 17, weight: FontWeight.w700),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      line.summary,
-                      style: AppText.sans(
-                        size: 12.5,
-                        color: AppColors.inkMuted,
-                      ),
-                    ),
-                  ),
-                ],
+              // Sin título "Línea N": solo el resumen de máquinas.
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  line.summary,
+                  style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.only(bottom: 2),

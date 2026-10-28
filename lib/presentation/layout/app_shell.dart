@@ -238,7 +238,9 @@ class _IconSquareState extends State<_IconSquare> {
             width: widget.size,
             height: widget.size,
             decoration: BoxDecoration(
-              color: _hover ? AppColors.navy700 : Colors.transparent,
+              color: _hover
+                  ? AppColors.navy700
+                  : AppColors.navy700.withValues(alpha: 0),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Icon(widget.icon, size: 20, color: Colors.white),

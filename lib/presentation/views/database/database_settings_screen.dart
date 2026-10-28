@@ -194,7 +194,7 @@ class _TabButtonState extends State<_TabButton> {
                   ? AppColors.navy
                   : _hover
                   ? AppColors.surface
-                  : Colors.transparent,
+                  : AppColors.surface.withValues(alpha: 0),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Center(

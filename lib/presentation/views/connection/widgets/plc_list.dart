@@ -324,7 +324,7 @@ class _SegmentState extends State<_Segment> {
             duration: const Duration(milliseconds: 150),
             height: 28,
             decoration: BoxDecoration(
-              color: a ? AppColors.white : Colors.transparent,
+              color: a ? AppColors.white : AppColors.white.withValues(alpha: 0),
               borderRadius: BorderRadius.circular(4),
               boxShadow: a
                   ? const [

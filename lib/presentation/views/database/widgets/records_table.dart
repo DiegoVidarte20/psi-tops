@@ -54,7 +54,6 @@ class _RecordsTableState extends State<RecordsTable> {
       ),
       const AppTableColumn('ID'),
       const AppTableColumn('Fecha / hora'),
-      const AppTableColumn('Línea'),
       const AppTableColumn('Máquina'),
       const AppTableColumn('Variable', flex: true),
       const AppTableColumn('Valor', alignRight: true),
@@ -68,7 +67,7 @@ class _RecordsTableState extends State<RecordsTable> {
 
     final tableRows = [
       for (final r in rows)
-        AppTableRow(highlighted: ctrl.selected.contains(r.id), [
+        AppTableRow([
           AppCheckbox(
             checked: ctrl.selected.contains(r.id),
             onChanged: () => ctrl.toggleRow(r.id),
@@ -83,11 +82,6 @@ class _RecordsTableState extends State<RecordsTable> {
             r.timeLabel,
             softWrap: false,
             style: mono.copyWith(fontWeight: FontWeight.w500),
-          ),
-          Text(
-            r.line,
-            softWrap: false,
-            style: text.copyWith(color: AppColors.inkMuted),
           ),
           Text(
             r.machine,

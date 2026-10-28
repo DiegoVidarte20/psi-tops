@@ -133,7 +133,9 @@ class _TabState extends State<_Tab> {
             decoration: BoxDecoration(
               color: a
                   ? AppColors.primary
-                  : (_hover ? AppColors.surface : Colors.transparent),
+                  : (_hover
+                        ? AppColors.surface
+                        : AppColors.surface.withValues(alpha: 0)),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Row(

@@ -7,6 +7,7 @@ import 'package:psi_tops/data/api/plc_api.dart';
 import 'package:psi_tops/data/api/plc_socket.dart';
 import 'package:psi_tops/data/models/plc.dart';
 import 'package:psi_tops/data/models/plc_api_models.dart';
+import 'package:psi_tops/presentation/views/connection/logic/tag_groups.dart';
 import 'package:psi_tops/presentation/views/connection/widgets/live_tags_table.dart';
 
 import 'support/fake_plc_api.dart';
@@ -111,6 +112,32 @@ void main() {
         'tag': 'DB_OPCUA_Test.var_plc2',
       });
       expect(root.section, '');
+    });
+
+    test('agrupa sueltas, estructuras y arrays en orden natural', () {
+      LiveTag t(String tag) => LiveTag(plcId: 'p', name: tag);
+      final blocks = groupTags([
+        t('DB_OPCUA_Test.Data.Real32.10.Value'),
+        t('DB_OPCUA_Test.Data.Real32.2.Enabled'),
+        t('DB_OPCUA_Test.Data.Real32.2.Value'),
+        t('DB_OPCUA_Test.Data.DigitalOutput.10'),
+        t('DB_OPCUA_Test.Data.DigitalOutput.2'),
+        t('DB_OPCUA_Test.var_plc1'),
+      ]);
+      final b = blocks.single;
+      expect(b.name, 'DB_OPCUA_Test');
+      expect(b.count, 6);
+      expect(b.sections.map((s) => s.name), ['', 'Data']);
+      expect(b.sections[1].tags.map((x) => x.leafName), [
+        'DigitalOutput[2]',
+        'DigitalOutput[10]',
+      ]);
+      final a = b.arrays.single;
+      expect(a.name, 'Data.Real32');
+      expect(a.elements.keys, [2, 10]);
+      expect(a.fields, ['Value', 'Enabled']);
+      expect(a.count, 3);
+      expect(naturalCompare('Real32[2]', 'Real32[10]'), lessThan(0));
     });
 
     test('formato de valores por tipo', () {

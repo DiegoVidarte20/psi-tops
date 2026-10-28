@@ -6,6 +6,7 @@ import 'package:psi_tops/core/theme/app_colors.dart';
 import 'package:psi_tops/main.dart';
 import 'package:psi_tops/presentation/layout/app_logo.dart';
 import 'package:psi_tops/presentation/views/connection/widgets/add_plc_sheet.dart';
+import 'package:psi_tops/presentation/views/connection/widgets/live_tags_table.dart';
 import 'package:psi_tops/presentation/layout/section_nav.dart';
 import 'package:psi_tops/presentation/layout/sidebar.dart';
 import 'package:psi_tops/presentation/views/history/widgets/shift_hours_panel.dart';
@@ -83,8 +84,9 @@ void main() {
       expect(find.text('Estado de planta en tiempo real'), findsOneWidget);
       expect(find.text('EN MARCHA'), findsOneWidget);
       expect(find.text('PRODUCCIÓN DEL TURNO'), findsOneWidget);
-      expect(find.text('Línea 1'), findsOneWidget);
-      expect(find.text('Línea 6'), findsOneWidget);
+      // Las secciones de línea ya no llevan el título "Línea N"
+      expect(find.text('Línea 1'), findsNothing);
+      expect(find.text('Línea 6'), findsNothing);
       expect(find.text('Integrado 1A'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -680,19 +682,27 @@ void main() {
       final list = tester.getRect(find.text('PLC Siemens'));
       final detail = tester.getRect(find.textContaining('Variables del PLC'));
       expect(detail.left, greaterThan(list.left + 350));
-      // variables: DB -> estructura -> tag, con su valor
+      // variables: DB -> sueltas, estructuras y arrays (matriz)
       expect(find.text('DB_OPCUA_Test'), findsOneWidget);
-      expect(find.text('Data.Real32[0]'), findsOneWidget);
-      expect(find.text('Value'), findsOneWidget);
-      expect(find.text('22,5'), findsOneWidget);
-      expect(find.text('500 ms'), findsOneWidget);
-      expect(find.text('ON'), findsOneWidget);
       expect(find.text('var_plc2'), findsOneWidget);
       expect(find.text('1\u00A0200'), findsOneWidget);
-      // plegar la estructura oculta sus tags
-      await tester.tap(find.text('Data.Real32[0]'));
+      expect(find.text('InitDone'), findsOneWidget); // estructura Data
+      expect(find.text('ON'), findsOneWidget);
+      expect(find.text('Data.Real32'), findsOneWidget); // array
+      expect(find.text('VALUE'), findsOneWidget); // columna = campo
+      expect(find.text('PERIOD'), findsOneWidget);
+      expect(find.text('[0]'), findsOneWidget); // fila = elemento
+      expect(find.text('22,5'), findsOneWidget);
+      expect(find.text('500 ms'), findsOneWidget);
+      // plegar el array oculta su matriz
+      await tester.tap(find.text('Data.Real32'));
       await tester.pump();
-      expect(find.text('Value'), findsNothing);
+      expect(find.text('22,5'), findsNothing);
+      // filtro por tipo
+      await tester.tap(find.textContaining('Booleanos'));
+      await tester.pump();
+      expect(find.text('var_plc2'), findsNothing);
+      expect(find.text('InitDone'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -712,11 +722,69 @@ void main() {
         ],
       );
       await openConn(tester, const Size(1440, 900), server);
-      expect(find.text('Data.Motor[0]'), findsOneWidget);
-      expect(find.text('Speed'), findsNothing);
+      // 70 elementos = un array plegado, no 70 grupos
+      expect(find.text('Data.Motor'), findsOneWidget);
+      expect(find.text('SPEED'), findsNothing);
       await tester.tap(find.text('Abrir todo'));
       await tester.pump();
-      expect(find.text('Speed'), findsWidgets);
+      expect(find.text('SPEED'), findsOneWidget);
+      // orden natural y solo los 10 primeros
+      expect(find.text('[9]'), findsOneWidget);
+      expect(find.text('[10]'), findsNothing);
+      // el botón queda debajo del borde de la pantalla: primero scroll
+      await tester.ensureVisible(find.text('Mostrar los 70'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mostrar los 70'));
+      await tester.pump();
+      expect(find.text('[69]'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('celular: sin scroll interno, se llega al botón "Ver los N"', (
+      tester,
+    ) async {
+      final server = FakePlcServer(
+        plcs: [demoServer().plcs.first],
+        tags: [
+          for (var i = 0; i < 20; i++) ...[
+            apiTag('192.168.0.1', 'DB_OPCUA_Test.Data.Alarm.$i.Active', i == 0, 'Boolean'),
+            apiTag('192.168.0.1', 'DB_OPCUA_Test.Data.Alarm.$i.Code', 1001 + i, 'UInt16'),
+            apiTag('192.168.0.1', 'DB_OPCUA_Test.Data.Alarm.$i.Severity', 500, 'UInt16'),
+            apiTag('192.168.0.1', 'DB_OPCUA_Test.Data.Alarm.$i.Text', 'Alarma REAL32 por valor alto $i', 'STRING'),
+          ],
+        ],
+      );
+      await openConn(tester, const Size(390, 844), server);
+      // En celular la tabla no tiene caja con scroll propio.
+      expect(
+        find.descendant(
+          of: find.byType(LiveTagsTable),
+          matching: find.byType(ListView),
+        ),
+        findsNothing,
+      );
+      await tester.ensureVisible(find.text('Data.Alarm'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Data.Alarm'));
+      await tester.pumpAndSettle();
+      // El texto de la alarma va a todo el ancho de la tarjeta.
+      final text = find.text('Alarma REAL32 por valor alto 0');
+      expect(text, findsOneWidget);
+      final card = tester.getRect(find.text('[0]'));
+      expect(tester.getSize(text).width, greaterThan(200));
+      expect(tester.getRect(text).left, closeTo(card.left, 2));
+      // La página baja hasta el botón y se puede tocar.
+      await tester.ensureVisible(find.text('Ver los 20 elementos'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(find.text('Ver los 20 elementos')).bottom,
+        lessThanOrEqualTo(844),
+      );
+      await tester.tap(find.text('Ver los 20 elementos'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('[19]'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.text('[19]')).bottom, lessThanOrEqualTo(844));
       expect(tester.takeException(), isNull);
     });
 
@@ -734,7 +802,7 @@ void main() {
             plcId: '192.168.0.1',
             name: 'DB_OPCUA_Test.Data.Real32.0.Value',
             value: 48.75,
-            timestamp: DateTime(2026, 10, 20, 10, 30, 5),
+            timestamp: DateTime(2026, 10, 22, 10, 30, 5),
           ),
         ),
       );

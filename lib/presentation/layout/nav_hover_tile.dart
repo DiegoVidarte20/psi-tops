@@ -29,7 +29,7 @@ class _NavHoverTileState extends State<NavHoverTile> {
         ? AppColors.navy600
         : _hover
         ? AppColors.navy700
-        : Colors.transparent;
+        : AppColors.navy700.withValues(alpha: 0);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),

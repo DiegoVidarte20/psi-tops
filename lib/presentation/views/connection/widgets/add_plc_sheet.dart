@@ -611,7 +611,7 @@ class TransportToggle extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: t == value
                             ? AppColors.primary
-                            : Colors.transparent,
+                            : AppColors.primary.withValues(alpha: 0),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: FittedBox(
