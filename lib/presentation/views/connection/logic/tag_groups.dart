@@ -69,6 +69,15 @@ class TagArray {
   /// Campos en el orden en que los declara el PLC (primera aparición).
   final List<String> fields = [];
 
+  /// Todos los tags del array.
+  List<LiveTag> get tags => [for (final e in elements.values) ...e.values];
+
+  /// Un campo en todos los elementos (una columna de la matriz).
+  List<LiveTag> column(String field) => [
+    for (final e in elements.values)
+      if (e[field] != null) e[field]!,
+  ];
+
   int get length => elements.length;
   int get count => elements.values.fold(0, (n, e) => n + e.length);
   int get first => elements.firstKey() ?? 0;

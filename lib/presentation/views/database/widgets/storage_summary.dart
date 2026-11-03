@@ -2,16 +2,27 @@ import 'package:flutter/material.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
-import '../../../widgets/app_button.dart';
+import '../../../../core/utils/format.dart';
 import '../../../widgets/app_card.dart';
-import '../../../widgets/app_toast.dart';
+import '../logic/database_controller.dart';
 import '../../../widgets/responsive_grid.dart';
 
 enum _Tone { plain, ok, alert }
 
-/// Retención · Registro de datos · Reportes programados.
+/// Resumen real de lo guardado: `GET /plc-vr/resumen` + `GET /db/conexion`.
 class StorageSummary extends StatelessWidget {
-  const StorageSummary({super.key});
+  const StorageSummary({super.key, required this.ctrl});
+
+  final DatabaseController ctrl;
+
+  static String _date(Object? v) {
+    final d = v is String ? DateTime.tryParse(v) : null;
+    if (d == null) return '—';
+    String two(int x) => x.toString().padLeft(2, '0');
+    return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  static String _n(Object? v) => v is num ? formatNumber(v) : '—';
 
   @override
   Widget build(BuildContext context) {
@@ -27,57 +38,32 @@ class StorageSummary extends StatelessWidget {
       ),
     );
 
+    final s = ctrl.summary ?? const <String, dynamic>{};
+    final db = ctrl.db;
+    final connected = db?.connected ?? false;
+
     return ResponsiveGrid(
-      columns: context.isMd ? 3 : 1,
+      columns: context.isMd ? 2 : 1,
       gap: 16,
       children: [
-        card('Retención y almacenamiento', [
-          const _Row('Política de retención', '5 años'),
-          const _Row('Dato más antiguo', '03/02/2026'),
-          const _Row('Espacio usado', '38,4 GB de 500 GB'),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                height: 6,
-                color: AppColors.lineSoft,
-                alignment: Alignment.centerLeft,
-                child: const FractionallySizedBox(
-                  widthFactor: 0.077,
-                  heightFactor: 1,
-                  child: ColoredBox(color: AppColors.primary),
-                ),
-              ),
-            ),
-          ),
-          const _Row('Proyección a 5 años', '≈ 290 GB'),
-          const _Row('Respaldo diario', 'OK · 02:00', _Tone.ok),
+        card('Datos guardados (Plc_VR)', [
+          _Row('Lecturas', _n(s['lecturas'])),
+          _Row('Máquinas', _n(s['maquinas'])),
+          _Row('Variables', _n(s['variables'])),
+          _Row('Primera lectura', _date(s['primera'])),
+          _Row('Última lectura', _date(s['ultima'])),
         ]),
-        card('Registro de datos', const [
-          _Row('Velocidades y estado', 'cada 10 s'),
-          _Row('Horas, producción, horómetro', 'cada 1 min + cierre de turno'),
-          _Row('Cambio de estado', 'por evento'),
-          _Row('Registros / día', '≈ 190 000'),
-          _Row('PLC sin comunicación', '1 · Rompedora 5B', _Tone.alert),
-        ]),
-        card('Reportes programados', [
-          const _Row('Cierre de turno · Excel', '06:05 · 14:05 · 22:05'),
-          const _Row('Resumen diario gerencia · PDF', '07:00 por correo'),
-          const _Row('Consolidado mensual · Excel', 'día 1 · 08:00'),
-          const SizedBox(height: 12),
-          const Spacer(),
-          AppButton(
-            label: 'Nuevo reporte programado',
-            size: AppButtonSize.sm,
-            variant: AppButtonVariant.outline,
-            expand: true,
-            onPressed: () => AppToast.info(
-              context,
-              'Nuevo reporte programado',
-              description: 'Configure frecuencia, formato y destinatarios.',
-            ),
+        card('Base de datos', [
+          _Row(
+            'Estado',
+            db == null ? '—' : (connected ? 'Conectada' : db.state),
+            db == null ? _Tone.plain : (connected ? _Tone.ok : _Tone.alert),
           ),
+          _Row('Base', db?.database ?? '—'),
+          if (db != null && !connected)
+            _Row('Motivo', db.problem, _Tone.alert),
+          _Row('Turnos registrados', formatNumber(ctrl.shifts.length)),
+          const _Row('Límite SQL Server Express', '10 GB por base'),
         ]),
       ],
     );

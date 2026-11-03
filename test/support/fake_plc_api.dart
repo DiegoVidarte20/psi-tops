@@ -43,8 +43,88 @@ class FakePlcServer {
   final List<http.Request> requests = [];
   Map<String, dynamic>? lastAdd;
 
+  /// Cuerpo del último POST /export/excel.
+  Map<String, dynamic>? lastExport;
+
   /// true = el servidor no responde (error de red).
   bool down = false;
+
+  /// `GET /db/conexion` (por defecto conectada a psi_top).
+  Map<String, dynamic> db = {
+    'configurada': true,
+    'estado': 'conectada',
+    'conexion': {'host': '192.168.18.8', 'port': 1435, 'database': 'psi_top'},
+    'ultimo_error': '',
+  };
+
+  /// `GET /historico` (forma real del 03/11/2026).
+  final Map<String, dynamic> hist = {
+    'activo': false,
+    'id_usuario': null,
+    'id_turnos': null,
+    'modo': 'cambios',
+    'intervalo_ms': 1000,
+    'num_tags': 0,
+    'tags': <Map<String, dynamic>>[],
+    'cola': 0,
+    'insertadas': 0,
+    'no_numericas': 0,
+    'ultimo_insert': '',
+    'ultimo_error': '',
+  };
+
+  /// Tabla Turnos.
+  final List<Map<String, dynamic>> turnos = [];
+
+  /// Tabla Plc_VR (con su VR_maquina), forma real de GET /plc-vr.
+  final List<Map<String, dynamic>> readings = [];
+
+  /// Simula que el historizador guardó [n] filas en el turno actual.
+  void addReadings(int n) {
+    hist['insertadas'] = (hist['insertadas'] as int) + n;
+    hist['ultimo_insert'] = '2026-11-03T17:08:26.565689+00:00';
+    final id = hist['id_turnos'];
+    for (final t in turnos) {
+      if (t['id'] == id) t['lecturas'] = (t['lecturas'] as int) + n;
+    }
+    for (var i = 0; i < n; i++) {
+      readings.add({
+        'id': readings.length + 1,
+        'id_usuario': hist['id_usuario'],
+        'id_turnos': id,
+        'maquina': 'PLC_1',
+        'variable': 'var_plc1',
+        'valor': 0.0,
+        'unidad': null,
+        'fecha_hora': _now(),
+        'estado': 'ok',
+      });
+    }
+  }
+
+  /// Hora local como la guarda Plc_VR ("2026-11-03 13:35:57").
+  static String _now() {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final t = DateTime.now();
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+  }
+
+  /// Agrega un turno como los que se crean en Base de datos → Turnos.
+  Map<String, dynamic> addShift(String name, {bool active = true}) {
+    final t = {
+      'id': turnos.length + 1,
+      'id_usuario': 1,
+      'usuario': 'admin',
+      'turno': name,
+      'inicio': '2026-11-03 06:00:00',
+      'fin': '2026-11-03 14:00:00',
+      'estado': active ? 'abierto' : 'cerrado',
+      'lecturas': 0,
+    };
+    turnos.add(t);
+    return t;
+  }
 
   http.Client get client => MockClient(_handle);
 
@@ -152,8 +232,154 @@ class FakePlcServer {
           'dbs_plc': {},
           'avisos': [],
         });
+      case ('GET', '/db/conexion'):
+        return _json(db);
+      case ('GET', '/historico'):
+        return _json(hist);
+      case ('PUT', '/historico/tags'):
+        final list = ((body as Map)['tags'] as List).cast<Map>();
+        hist['tags'] = [for (final t in list) Map<String, dynamic>.from(t)];
+        hist['num_tags'] = list.length;
+        return _json({'ok': true, 'num_tags': list.length});
+      case ('PUT', '/historico/config'):
+        final b = body as Map;
+        if (b['modo'] != null) hist['modo'] = b['modo'];
+        if (b['intervalo_ms'] != null) hist['intervalo_ms'] = b['intervalo_ms'];
+        return _json({'ok': true});
+      case ('POST', '/historico/iniciar'):
+        final b = body as Map;
+        if (db['estado'] != 'conectada') {
+          return _json({'detail': 'No hay conexión con la base de datos.'}, 409);
+        }
+        if ((hist['tags'] as List).isEmpty) {
+          return _json({'detail': 'No hay tags que historizar.'}, 400);
+        }
+        var id = b['id_turnos'] as int?;
+        if (id != null && !turnos.any((t) => t['id'] == id)) {
+          return _json({'detail': 'Turno no encontrado'}, 404);
+        }
+        if (id == null) {
+          id = turnos.length + 1;
+          turnos.add({
+            'id': id,
+            'id_usuario': b['id_usuario'],
+            'turno': b['turno'] ?? '',
+            'inicio': '2026-11-03 12:05:07',
+            'fin': null,
+            'estado': 'abierto',
+            'lecturas': 0,
+          });
+        }
+        hist['activo'] = true;
+        hist['id_usuario'] = b['id_usuario'];
+        hist['id_turnos'] = id;
+        return _json({'ok': true, 'id_turnos': id});
+      case ('POST', '/historico/detener'):
+        hist['activo'] = false;
+        if ((body as Map?)?['cerrar_turno'] == true) {
+          for (final t in turnos) {
+            if (t['id'] == hist['id_turnos']) t['estado'] = 'cerrado';
+          }
+        }
+        return _json({'ok': true});
+      case ('GET', '/plc-vr'):
+        final q = req.url.queryParameters;
+        String norm(String v) => v.replaceFirst('T', ' ');
+        var list = readings.where((r) {
+          if (q['maquina'] != null && r['maquina'] != q['maquina']) return false;
+          if (q['variable'] != null && r['variable'] != q['variable']) {
+            return false;
+          }
+          if (q['id_turnos'] != null && '${r['id_turnos']}' != q['id_turnos']) {
+            return false;
+          }
+          if (q['estado'] != null && r['estado'] != q['estado']) return false;
+          final t = r['fecha_hora'] as String;
+          if (q['desde'] != null && t.compareTo(norm(q['desde']!)) < 0) {
+            return false;
+          }
+          if (q['hasta'] != null && t.compareTo(norm(q['hasta']!)) > 0) {
+            return false;
+          }
+          return true;
+        }).toList();
+        list.sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+        if (q['orden'] == 'asc') list = list.reversed.toList();
+        final limite = int.parse(q['limite'] ?? '200');
+        final pagina = int.parse(q['pagina'] ?? '1');
+        return _json({
+          'total': list.length,
+          'pagina': pagina,
+          'limite': limite,
+          'items': list.skip((pagina - 1) * limite).take(limite).toList(),
+        });
+      case ('GET', '/plc-vr/maquinas'):
+        final names = {for (final r in readings) r['maquina']};
+        return _json({
+          'items': [
+            for (final m in names) {'maquina': m},
+          ],
+        });
+      case ('GET', '/plc-vr/variables'):
+        final m = req.url.queryParameters['maquina'];
+        final seen = <String>{};
+        return _json({
+          'items': [
+            for (final r in readings)
+              if ((m == null || r['maquina'] == m) &&
+                  seen.add('${r['maquina']}|${r['variable']}'))
+                {'maquina': r['maquina'], 'variable': r['variable']},
+          ],
+        });
+      case ('GET', '/plc-vr/resumen'):
+        return _json({
+          'lecturas': readings.length,
+          'maquinas': {for (final r in readings) r['maquina']}.length,
+          'variables': {for (final r in readings) r['variable']}.length,
+          'primera': readings.isEmpty ? null : readings.first['fecha_hora'],
+          'ultima': readings.isEmpty ? null : readings.last['fecha_hora'],
+        });
+      case ('POST', '/turnos'):
+        final b = Map<String, dynamic>.from(body as Map);
+        final id = turnos.isEmpty ? 1 : (turnos.last['id'] as int) + 1;
+        final t = {...b, 'id': id, 'usuario': 'admin', 'lecturas': 0};
+        turnos.add(t);
+        return _json(t);
+      case ('POST', '/export/excel'):
+        lastExport = Map<String, dynamic>.from(body as Map);
+        return http.Response.bytes(
+          [0x50, 0x4b, 3, 4],
+          200,
+          headers: {
+            'content-type':
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition':
+                'attachment; filename="${(body['nombre_fichero'] as String?)?.isNotEmpty == true ? body['nombre_fichero'] : 'historico_20261103_153458.xlsx'}"',
+          },
+        );
+      case ('GET', '/turnos'):
+        return _json({
+          'total': turnos.length,
+          'pagina': 1,
+          'limite': 200,
+          'items': turnos.reversed.toList(),
+        });
       case ('POST', '/siemens/validar-tags'):
         return _json({'ok': true, 'num_tags': 1});
+    }
+    if (segs.isNotEmpty && segs[0] == 'turnos' && segs.length >= 2) {
+      final t = turnos.where((t) => '${t['id']}' == segs[1]).firstOrNull;
+      if (t == null) return _json({'detail': 'Turno no encontrado'}, 404);
+      if (segs.length == 2 && req.method == 'DELETE') {
+        turnos.remove(t);
+        return _json({'ok': true});
+      }
+      if (segs.length == 2 && req.method == 'PUT') {
+        t.addAll(Map<String, dynamic>.from(body as Map));
+      }
+      if (segs.length == 3 && segs[2] == 'cerrar') t['estado'] = 'cerrado';
+      // Igual que la API real: un turno suelto NO trae `lecturas`.
+      return _json(Map.of(t)..remove('lecturas'));
     }
     if (segs.length == 2 && segs[0] == 'plcs' && req.method == 'DELETE') {
       plcs.removeWhere((p) => p['plc_id'] == segs[1]);
@@ -248,6 +474,45 @@ FakePlcServer demoServer() => FakePlcServer(
     apiTag('192.168.0.1', 'DB_OPCUA_Test.var_plc2', 1200, 'Int16'),
   ],
 );
+
+/// Servidor con [n] lecturas de hoy en Plc_VR: PLC_1, dos variables
+/// alternadas (Real32.0.Value / Real32.1.Value), una cada 10 s hacia atrás.
+FakePlcServer dbServer([int n = 60]) {
+  final s = FakePlcServer();
+  s.turnos.add({
+    'id': 1,
+    'id_usuario': 1,
+    'usuario': 'admin',
+    'turno': 'Turno 1',
+    'inicio': '2026-11-03 12:05:07',
+    'estado': 'cerrado',
+    'lecturas': n,
+  });
+  String two(int v) => v.toString().padLeft(2, '0');
+  final now = DateTime.now();
+  final base = DateTime(now.year, now.month, now.day, now.hour, now.minute);
+  for (var i = 1; i <= n; i++) {
+    final t = base.subtract(Duration(seconds: 10 * (n - i)));
+    final v = i.isOdd ? 'Data.Real32.0.Value' : 'Data.Real32.1.Value';
+    s.readings.add({
+      'id': i,
+      'id_usuario': 1,
+      'id_turnos': 1,
+      'maquina': 'PLC_1',
+      'variable': v,
+      'valor': -4.0 + i / 2,
+      'unidad': null,
+      'fecha_hora':
+          '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}',
+      'estado': 'ok',
+      'id_vr_maquina': i,
+      'tag_plc': 'DB_OPCUA_Test.$v',
+      'tipo': 'Float',
+      'registro': '192.168.0.1',
+    });
+  }
+  return s;
+}
 
 /// Controlador listo para los tests (API y WebSocket simulados).
 ({PlcController ctrl, FakePlcServer server, FakePlcSocket socket}) testPlc([

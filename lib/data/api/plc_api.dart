@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../../core/config/api_config.dart';
 import '../models/plc_api_models.dart';
@@ -161,7 +162,272 @@ class PlcApi {
     );
   }
 
+  // ------------------------------------------- Base de datos e histórico
+
+  /// `GET /db/conexion`: si el backend está conectado a SQL Server.
+  Future<DbStatus> dbStatus() async =>
+      DbStatus.fromJson(_asMap(await _send('GET', ['db', 'conexion'])));
+
+  /// `GET /historico`: estado del historizador (qué guarda y cuánto).
+  Future<HistorianStatus> historian() async =>
+      HistorianStatus.fromJson(_asMap(await _send('GET', ['historico'])));
+
+  /// `PUT /historico/tags`: REEMPLAZA la lista de tags a guardar.
+  Future<Map<String, dynamic>> setHistorianTags(List<HistorianTag> tags) async =>
+      _okOrThrow(
+        await _send(
+          'PUT',
+          ['historico', 'tags'],
+          body: {'tags': [for (final t in tags) t.toJson()]},
+        ),
+      );
+
+  /// `PUT /historico/config`: "cambios" o "muestreo" cada [intervalMs].
+  Future<Map<String, dynamic>> setHistorianConfig({
+    required String mode,
+    int? intervalMs,
+  }) async => _okOrThrow(
+    await _send(
+      'PUT',
+      ['historico', 'config'],
+      body: {'modo': mode, 'intervalo_ms': ?intervalMs},
+    ),
+  );
+
+  /// `POST /historico/iniciar`. Sin [shiftId] usa el turno abierto del
+  /// usuario o abre uno nuevo llamado [shiftName].
+  Future<Map<String, dynamic>> startHistorian({
+    required int userId,
+    int? shiftId,
+    String shiftName = '',
+  }) async => _okOrThrow(
+    await _send(
+      'POST',
+      ['historico', 'iniciar'],
+      body: {
+        'id_usuario': userId,
+        'id_turnos': ?shiftId,
+        if (shiftName.isNotEmpty) 'turno': shiftName,
+      },
+    ),
+  );
+
+  /// `POST /historico/detener`; con [closeShift] también cierra el turno.
+  Future<Map<String, dynamic>> stopHistorian({bool closeShift = false}) async =>
+      _okOrThrow(
+        await _send(
+          'POST',
+          ['historico', 'detener'],
+          body: {'cerrar_turno': closeShift},
+        ),
+      );
+
+  /// `GET /turnos/{id}`: inicio, estado y número de lecturas del turno.
+  Future<ShiftInfo> shift(int id) async =>
+      ShiftInfo.fromJson(_asMap(await _send('GET', ['turnos', '$id'])));
+
+  /// `POST /turnos`: crea un turno ("Turno 1", 06:00–14:00).
+  Future<Map<String, dynamic>> createShift({
+    required int userId,
+    required String name,
+    required DateTime start,
+    required DateTime end,
+    bool active = true,
+  }) async => _okOrThrow(
+    await _send(
+      'POST',
+      ['turnos'],
+      body: {
+        'id_usuario': userId,
+        'turno': name,
+        'inicio': apiLocalTime(start),
+        'fin': apiLocalTime(end),
+        'estado': active ? 'abierto' : 'cerrado',
+      },
+    ),
+  );
+
+  /// `PUT /turnos/{id}`: cambia nombre, horario o estado.
+  Future<Map<String, dynamic>> updateShift(
+    int id, {
+    String? name,
+    DateTime? start,
+    DateTime? end,
+    bool? active,
+  }) async => _okOrThrow(
+    await _send(
+      'PUT',
+      ['turnos', '$id'],
+      body: {
+        'turno': ?name,
+        if (start != null) 'inicio': apiLocalTime(start),
+        if (end != null) 'fin': apiLocalTime(end),
+        if (active != null) 'estado': active ? 'abierto' : 'cerrado',
+      },
+    ),
+  );
+
+  /// `DELETE /turnos/{id}`.
+  Future<Map<String, dynamic>> deleteShift(int id) async =>
+      _okOrThrow(await _send('DELETE', ['turnos', '$id']));
+
+  /// `POST /turnos/{id}/cerrar`.
+  Future<Map<String, dynamic>> closeShift(int id) async =>
+      _okOrThrow(await _send('POST', ['turnos', '$id', 'cerrar']));
+
+  // ------------------------------------------------------ Exportar Excel
+
+  /// `POST /export/excel`: el .xlsx del histórico (hojas Información, Datos,
+  /// Registros, Estadísticas y Tendencia) con los filtros dados. Devuelve
+  /// el archivo y su nombre (de `Content-Disposition`). Puede tardar con
+  /// muchos datos: espera hasta 2 min.
+  Future<({Uint8List bytes, String fileName})> exportExcel({
+    String title = 'Histórico de variables',
+    String? machine,
+    List<String> variables = const [],
+    int? shiftId,
+    DateTime? from,
+    DateTime? to,
+    String fileName = '',
+  }) async {
+    final res = await _request(
+      'POST',
+      ['export', 'excel'],
+      timeout: const Duration(minutes: 2),
+      body: {
+        'titulo': title,
+        'maquina': machine ?? '',
+        'variables': variables,
+        'id_turnos': shiftId,
+        'desde': from == null ? null : apiLocalTime(from),
+        'hasta': to == null ? null : apiLocalTime(to),
+        'nombre_fichero': fileName,
+      },
+    );
+    return (
+      bytes: res.bodyBytes,
+      fileName: _fileNameOf(res) ?? (fileName.isEmpty ? 'historico.xlsx' : fileName),
+    );
+  }
+
+  /// `filename="historico_20261103_153458.xlsx"` de Content-Disposition.
+  static String? _fileNameOf(http.Response res) {
+    final d = res.headers['content-disposition'];
+    if (d == null) return null;
+    final m = RegExp(r'filename="?([^";]+)"?').firstMatch(d);
+    return m?.group(1);
+  }
+
+  // --------------------------------------------- Lecturas (tabla Plc_VR)
+
+  /// `GET /plc-vr`: lecturas filtradas y paginadas (más nuevas primero).
+  Future<PlcVrPage> readings({
+    String? machine,
+    String? variable,
+    int? shiftId,
+    int? userId,
+    DateTime? from,
+    DateTime? to,
+    String? state,
+    bool ascending = false,
+    int limit = 25,
+    int page = 1,
+  }) async => PlcVrPage.fromJson(
+    _asMap(
+      await _send(
+        'GET',
+        ['plc-vr'],
+        query: {
+          'maquina': ?machine,
+          'variable': ?variable,
+          if (shiftId != null) 'id_turnos': '$shiftId',
+          if (userId != null) 'id_usuario': '$userId',
+          if (from != null) 'desde': apiLocalTime(from),
+          if (to != null) 'hasta': apiLocalTime(to),
+          'estado': ?state,
+          'orden': ascending ? 'asc' : 'desc',
+          'limite': '$limit',
+          'pagina': '$page',
+        },
+      ),
+    ),
+  );
+
+  /// Filas de Plc_VR de un turno (= registros guardados de un grabado).
+  /// `GET /turnos/{id}` no trae el conteo; `GET /plc-vr` sí (`total`).
+  /// Con [from], solo las guardadas desde esa hora (un grabado dentro de un
+  /// turno que se usa muchas veces).
+  Future<int> shiftReadings(int shiftId, {DateTime? from}) async =>
+      (await readings(shiftId: shiftId, from: from, limit: 1)).total;
+
+  /// `GET /plc-vr/maquinas`: máquinas con lecturas guardadas.
+  Future<List<String>> readingMachines() async {
+    final items = _asMap(await _send('GET', ['plc-vr', 'maquinas']))['items'];
+    return [
+      if (items is List)
+        for (final m in items)
+          if (m is Map && m['maquina'] != null) '${m['maquina']}',
+    ];
+  }
+
+  /// `GET /plc-vr/variables`: (máquina, variable) con lecturas guardadas.
+  Future<List<({String machine, String variable, String? unit})>>
+  readingVariables({String? machine}) async {
+    final items = _asMap(
+      await _send(
+        'GET',
+        ['plc-vr', 'variables'],
+        query: {'maquina': ?machine},
+      ),
+    )['items'];
+    return [
+      if (items is List)
+        for (final v in items)
+          if (v is Map && v['variable'] != null)
+            (
+              machine: '${v['maquina'] ?? ''}',
+              variable: '${v['variable']}',
+              unit: v['unidad'] as String?,
+            ),
+    ];
+  }
+
+  /// `GET /plc-vr/resumen`: lecturas, máquinas, variables, primera, última.
+  Future<Map<String, dynamic>> readingsSummary() async =>
+      _asMap(await _send('GET', ['plc-vr', 'resumen']));
+
+  /// `GET /turnos` (los más nuevos primero).
+  Future<List<ShiftInfo>> shifts({int limit = 200}) async {
+    final items = _asMap(
+      await _send('GET', ['turnos'], query: {'limite': '$limit'}),
+    )['items'];
+    return [
+      if (items is List)
+        for (final t in items)
+          if (t is Map) ShiftInfo.fromJson(t),
+    ];
+  }
+
   Future<Object?> _send(
+    String method,
+    List<String> path, {
+    Object? body,
+    Map<String, String>? query,
+    Duration? timeout,
+  }) async {
+    final res = await _request(
+      method,
+      path,
+      body: body,
+      query: query,
+      timeout: timeout,
+    );
+    return _decode(res);
+  }
+
+  /// Hace la petición y lanza [ApiException] si falla la red o el código es
+  /// de error (con el `detail` de FastAPI).
+  Future<http.Response> _request(
     String method,
     List<String> path, {
     Object? body,
@@ -191,26 +457,26 @@ class PlcApi {
         'No se pudo conectar con la API ($baseUrl). Revise la red o la URL.',
       );
     }
-
-    Object? decoded;
-    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
-    if (text.trim().isNotEmpty) {
-      try {
-        decoded = jsonDecode(text);
-      } on FormatException {
-        decoded = text;
-      }
-    }
     if (res.statusCode >= 400) {
       throw ApiException(
         ApiException.messageFrom(
-          decoded,
+          _decode(res),
           fallback: 'Error ${res.statusCode} en ${req.url.path}',
         ),
         statusCode: res.statusCode,
       );
     }
-    return decoded;
+    return res;
+  }
+
+  static Object? _decode(http.Response res) {
+    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+    if (text.trim().isEmpty) return null;
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return text;
+    }
   }
 
   static Map<String, dynamic> _asMap(Object? v) =>

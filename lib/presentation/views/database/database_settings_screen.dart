@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/responsive/breakpoints.dart';
+import '../../../core/state/plc_controller.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text.dart';
 import '../../layout/app_shell.dart';
@@ -36,7 +37,8 @@ class _DatabaseBody extends StatefulWidget {
 }
 
 class _DatabaseBodyState extends State<_DatabaseBody> {
-  final _ctrl = DatabaseController();
+  // Consulta a Plc_VR con la misma API que usa la conexión de PLC.
+  late final _ctrl = DatabaseController(api: PlcScope.read(context).api);
   _Tab _tab = _Tab.base;
 
   @override
@@ -60,7 +62,7 @@ class _DatabaseBodyState extends State<_DatabaseBody> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Tabla de registros históricos de las 25 máquinas · filtre, seleccione columnas, exporte o cargue en gráfica',
+          'Lecturas grabadas de los PLC (tabla Plc_VR) · filtre por fecha, máquina, variable y turno, y elija las columnas',
           style: AppText.sans(size: 13.5, color: AppColors.inkMuted),
         ),
         const SizedBox(height: 20),
@@ -122,7 +124,7 @@ class _BaseTab extends StatelessWidget {
     final right = [
       RecordsTable(ctrl: ctrl),
       const SizedBox(height: 20),
-      const StorageSummary(),
+      StorageSummary(ctrl: ctrl),
     ];
 
     // lg: [260px | 1fr] · xl: [280px | 1fr] · < lg: apilado

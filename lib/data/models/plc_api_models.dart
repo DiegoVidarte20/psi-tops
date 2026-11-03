@@ -157,7 +157,31 @@ class PlcInfo {
   final int? samplingMs;
   final int? publishingMs;
 
-  String get displayName => (name != null && name != id) ? name! : id;
+  /// IP del PLC (o el id si no hay host).
+  String get ip => host ?? id;
+
+  /// Nombre corto, sin la parte del servidor OPC UA:
+  /// "SIMATIC.S7-1500.OPC-UAServer:PLC_1" -> "SIMATIC.S7-1500".
+  /// Sin nombre: la IP.
+  String get shortName {
+    final n = name;
+    if (n == null || n == id || n == host) return ip;
+    final base = n.split(':').first.trim();
+    final m = RegExp(r'^(.*?S7-\d{3,4}[A-Za-z]?)(?=[.\s_]|$)').firstMatch(base);
+    return m?.group(1) ?? base;
+  }
+
+  /// Columna `maquina` al grabar: lo que va tras ':' en el nombre
+  /// ("SIMATIC.S7-1500.OPC-UAServer:PLC_1" -> "PLC_1"); sin nombre, la IP.
+  String get machineName {
+    final n = name;
+    if (n == null || !n.contains(':')) return ip;
+    final m = n.split(':').last.trim();
+    return m.isEmpty ? ip : m;
+  }
+
+  /// Título del PLC: "SIMATIC.S7-1500 · 192.168.0.1" (o solo la IP).
+  String get displayName => shortName == ip ? ip : '$shortName · $ip';
 
   factory PlcInfo.fromJson(Map json, {String? fallbackId}) {
     final endpoint = _str(json, const ['endpoint', 'url']);
@@ -169,11 +193,14 @@ class PlcInfo {
         _str(json, const ['host', 'ip', 'direccion']) ??
         ((epUri?.host.isNotEmpty ?? false) ? epUri!.host : null);
     final tagsField = json['tags'];
+    // El id es el que usan /tags y el WebSocket (hoy la IP). Ojo: la API
+    // puede mandar `plc_id: ""` y el id real en `plc`; el nombre va al final
+    // porque no coincide con el `plc` de los tags.
     final id =
-        _str(json, const ['plc_id', 'id']) ??
+        _str(json, const ['plc_id', 'plc', 'id']) ??
         fallbackId ??
-        _str(json, const ['nombre', 'name']) ??
         host ??
+        _str(json, const ['nombre', 'name']) ??
         '?';
     // `estado_conexion` primero: `conectado` es false también al reconectar.
     final statusRaw = _pick(json, const [
@@ -803,8 +830,293 @@ class AddPlcResult {
 
   factory AddPlcResult.fromJson(Map json) => AddPlcResult(
     ok: _bool(json, const ['ok']) ?? true,
-    plcId: _str(json, const ['plc_id', 'id']) ?? '',
+    plcId: _str(json, const ['plc_id', 'plc', 'id']) ?? '',
     endpoint: _str(json, const ['endpoint']),
     message: _str(json, const ['mensaje', 'message']),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Base de datos e historizador (GET /db/conexion, /historico, /turnos/{id})
+// ---------------------------------------------------------------------------
+
+/// Estado de la conexión del backend con SQL Server (`GET /db/conexion`).
+class DbStatus {
+  const DbStatus({
+    required this.configured,
+    required this.state,
+    this.database,
+    this.error,
+  });
+
+  final bool configured;
+
+  /// "conectada", "sin_configurar", "error", "reconectando"…
+  final String state;
+  final String? database;
+  final String? error;
+
+  bool get connected => state == 'conectada';
+
+  /// Texto para el usuario cuando no se puede grabar.
+  String get problem => !configured
+      ? 'La base de datos no está configurada en el servidor.'
+      : (error ?? 'La base de datos no está conectada ($state).');
+
+  factory DbStatus.fromJson(Map json) {
+    final c = json['conexion'];
+    return DbStatus(
+      configured: _bool(json, const ['configurada']) ?? false,
+      state: _str(json, const ['estado']) ?? 'desconocido',
+      database: c is Map ? _str(c, const ['database']) : null,
+      error: _str(json, const ['ultimo_error', 'detail']),
+    );
+  }
+}
+
+/// Un tag que el historizador guarda en `Plc_VR` (`PUT /historico/tags`).
+class HistorianTag {
+  const HistorianTag({
+    required this.plcId,
+    required this.tag,
+    this.machine = '',
+    this.variable = '',
+    this.unit = '',
+    this.active = true,
+  });
+
+  final String plcId;
+
+  /// Nombre completo del tag, como en GET /tags.
+  final String tag;
+
+  /// Columna `maquina` (vacío = plc_id en el backend).
+  final String machine;
+
+  /// Columna `variable` (vacío = último tramo del tag en el backend).
+  final String variable;
+  final String unit;
+  final bool active;
+
+  Map<String, dynamic> toJson() => {
+    'plc_id': plcId,
+    'tag': tag,
+    'maquina': machine,
+    'variable': variable,
+    'unidad': unit,
+    'activo': active,
+  };
+
+  factory HistorianTag.fromJson(Map json) => HistorianTag(
+    plcId: _str(json, const ['plc_id', 'plc']) ?? '',
+    tag: _str(json, const ['tag']) ?? '',
+    machine: _str(json, const ['maquina']) ?? '',
+    variable: _str(json, const ['variable']) ?? '',
+    unit: _str(json, const ['unidad']) ?? '',
+    active: _bool(json, const ['activo']) ?? true,
+  );
+}
+
+/// Estado del historizador (`GET /historico`).
+class HistorianStatus {
+  const HistorianStatus({
+    required this.active,
+    this.userId,
+    this.shiftId,
+    this.mode = 'cambios',
+    this.intervalMs = 1000,
+    this.tags = const [],
+    this.inserted = 0,
+    this.queued = 0,
+    this.nonNumeric = 0,
+    this.lastInsert,
+    this.error,
+  });
+
+  final bool active;
+  final int? userId;
+  final int? shiftId;
+
+  /// "cambios" o "muestreo".
+  final String mode;
+  final int intervalMs;
+  final List<HistorianTag> tags;
+
+  /// Filas insertadas desde que arrancó el servicio.
+  final int inserted;
+  final int queued;
+
+  /// Valores que no se guardaron por no ser numéricos (STRING…).
+  final int nonNumeric;
+  final DateTime? lastInsert;
+  final String? error;
+
+  factory HistorianStatus.fromJson(Map json) {
+    final tags = json['tags'];
+    return HistorianStatus(
+      active: _bool(json, const ['activo']) ?? false,
+      userId: _int(json, const ['id_usuario']),
+      shiftId: _int(json, const ['id_turnos']),
+      mode: _str(json, const ['modo']) ?? 'cambios',
+      intervalMs: _int(json, const ['intervalo_ms']) ?? 1000,
+      tags: [
+        if (tags is List)
+          for (final t in tags)
+            if (t is Map) HistorianTag.fromJson(t),
+      ],
+      inserted: _int(json, const ['insertadas']) ?? 0,
+      queued: _int(json, const ['cola']) ?? 0,
+      nonNumeric: _int(json, const ['no_numericas']) ?? 0,
+      lastInsert: _date(json, const ['ultimo_insert']),
+      error: _str(json, const ['ultimo_error']),
+    );
+  }
+}
+
+/// Un turno (`GET /turnos/{id}`): cada grabado va en un turno.
+class ShiftInfo {
+  const ShiftInfo({
+    required this.id,
+    this.name,
+    this.user,
+    this.start,
+    this.end,
+    this.state,
+    this.readings = 0,
+  });
+
+  final int id;
+  final String? name;
+
+  /// Nombre del usuario del turno (`usuario` en GET /turnos).
+  final String? user;
+  final DateTime? start;
+  final DateTime? end;
+
+  /// "abierto" | "cerrado".
+  final String? state;
+
+  /// Lecturas (filas de Plc_VR) del turno.
+  final int readings;
+
+  bool get isOpen => state == 'abierto';
+
+  /// Activo = se puede elegir al grabar (estado "abierto").
+  bool get active => isOpen;
+
+  /// "06:00 – 14:00" (solo las horas del turno).
+  String get hours {
+    String hm(DateTime? d) => d == null
+        ? '--:--'
+        : '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    return '${hm(start)} – ${hm(end)}';
+  }
+
+  /// Nombre para listas: "Turno 1" (o "Turno #3" si no tiene nombre).
+  String get label => name ?? 'Turno #$id';
+
+  factory ShiftInfo.fromJson(Map json) => ShiftInfo(
+    id: _int(json, const ['id', 'id_turnos']) ?? 0,
+    name: _str(json, const ['turno', 'nombre']),
+    user: _str(json, const ['usuario']),
+    start: _date(json, const ['inicio']),
+    end: _date(json, const ['fin']),
+    state: _str(json, const ['estado']),
+    readings: _int(json, const ['lecturas']) ?? 0,
+  );
+}
+
+/// Fecha para los filtros de la API: hora local sin zona
+/// ("2026-11-03T12:05:00"), como se guarda `fecha_hora` en Plc_VR.
+String apiLocalTime(DateTime t) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  final l = t.toLocal();
+  return '${l.year}-${two(l.month)}-${two(l.day)}T'
+      '${two(l.hour)}:${two(l.minute)}:${two(l.second)}';
+}
+
+/// Una lectura de la tabla `Plc_VR` con su `VR_maquina` (`GET /plc-vr`).
+class PlcVrRecord {
+  const PlcVrRecord({
+    required this.id,
+    this.userId,
+    this.shiftId,
+    this.machine = '',
+    this.variable = '',
+    this.value,
+    this.unit,
+    this.time,
+    this.state,
+    this.tagPlc,
+    this.type,
+    this.register,
+  });
+
+  final int id;
+  final int? userId;
+  final int? shiftId;
+  final String machine;
+  final String variable;
+  final double? value;
+  final String? unit;
+
+  /// `fecha_hora` (hora local del servidor).
+  final DateTime? time;
+  final String? state;
+
+  /// `VR_maquina.tag_plc`: tag completo del PLC.
+  final String? tagPlc;
+  final String? type;
+
+  /// `VR_maquina.registro` (hoy la IP del PLC).
+  final String? register;
+
+  factory PlcVrRecord.fromJson(Map json) {
+    final v = _pick(json, const ['valor']);
+    return PlcVrRecord(
+      id: _int(json, const ['id']) ?? 0,
+      userId: _int(json, const ['id_usuario']),
+      shiftId: _int(json, const ['id_turnos']),
+      machine: _str(json, const ['maquina']) ?? '',
+      variable: _str(json, const ['variable']) ?? '',
+      value: v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null),
+      unit: _str(json, const ['unidad']),
+      time: _date(json, const ['fecha_hora']),
+      state: _str(json, const ['estado']),
+      tagPlc: _str(json, const ['tag_plc']),
+      type: _str(json, const ['tipo']),
+      register: _str(json, const ['registro']),
+    );
+  }
+}
+
+/// Una página de `GET /plc-vr`.
+class PlcVrPage {
+  const PlcVrPage({
+    required this.total,
+    required this.page,
+    required this.limit,
+    required this.items,
+  });
+
+  /// Lecturas que cumplen el filtro (todas las páginas).
+  final int total;
+  final int page;
+  final int limit;
+  final List<PlcVrRecord> items;
+
+  factory PlcVrPage.fromJson(Map json) {
+    final items = json['items'];
+    final list = [
+      if (items is List)
+        for (final r in items)
+          if (r is Map) PlcVrRecord.fromJson(r),
+    ];
+    return PlcVrPage(
+      total: _int(json, const ['total']) ?? list.length,
+      page: _int(json, const ['pagina']) ?? 1,
+      limit: _int(json, const ['limite']) ?? list.length,
+      items: list,
+    );
+  }
 }

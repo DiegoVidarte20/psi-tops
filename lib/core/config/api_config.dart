@@ -4,6 +4,7 @@
 /// ```
 /// flutter run -d chrome --dart-define=API_BASE=http://192.168.1.50:8000
 /// flutter run --dart-define=API_KEY=xxxx --dart-define=API_USER=christian
+/// flutter run --dart-define=API_USER_ID=1   (usuario que graba)
 /// ```
 class ApiConfig {
   ApiConfig._();
@@ -21,6 +22,10 @@ class ApiConfig {
     'API_USER',
     defaultValue: 'psi_tops',
   );
+
+  /// Usuario (tabla Usuarios) al que se atribuyen las lecturas grabadas.
+  /// Fijo hasta que haya login: `--dart-define=API_USER_ID=1`.
+  static const userId = int.fromEnvironment('API_USER_ID', defaultValue: 1);
 
   /// http://host:8000 -> ws://host:8000/ws (https -> wss).
   static Uri wsUri(String base, {String apiKey = ''}) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'core/state/plc_controller.dart';
+import 'core/state/recording_controller.dart';
 import 'core/theme/app_theme.dart';
 import 'presentation/widgets/app_toast.dart';
 import 'presentation/routes/app_routes.dart';
@@ -28,9 +29,17 @@ class _MyAppState extends State<MyApp> {
   late final PlcController _plc =
       (widget.plcController ?? PlcController.live())..start();
 
+  // Grabado: qué variables se graban, en el historizador del backend
+  // (tabla Plc_VR). `maquina` = nombre corto del PLC ("PLC_1").
+  late final _rec = RecordingController(
+    api: _plc.api,
+    machineOf: (id) => _plc.plc(id)?.machineName ?? id,
+  );
+
   @override
   void dispose() {
     _plc.dispose();
+    _rec.dispose();
     super.dispose();
   }
 
@@ -38,7 +47,10 @@ class _MyAppState extends State<MyApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       scaffoldMessengerKey: AppToast.messengerKey,
-      builder: (context, child) => PlcScope(controller: _plc, child: child!),
+      builder: (context, child) => PlcScope(
+        controller: _plc,
+        child: RecordingScope(controller: _rec, child: child!),
+      ),
       title: 'Monitoreo de producción · Planta Tops',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,

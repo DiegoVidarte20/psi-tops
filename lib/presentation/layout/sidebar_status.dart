@@ -3,6 +3,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text.dart';
 import '../../core/utils/format.dart';
 import '../../core/state/plc_controller.dart';
+import '../../core/state/recording_controller.dart';
 import '../routes/app_routes.dart';
 
 enum _Tone { ok, alert, plain }
@@ -40,6 +41,7 @@ class SidebarStatus extends StatelessWidget {
       ];
     } else if (currentRoute.startsWith(AppRoutes.connection)) {
       final online = plc.socketConnected;
+      final rec = RecordingScope.of(context);
       rows = [
         plcRow,
         _Row(
@@ -47,7 +49,15 @@ class SidebarStatus extends StatelessWidget {
           online ? 'En línea' : (plc.loaded ? 'Sin conexión' : '…'),
           online ? _Tone.ok : (plc.loaded ? _Tone.alert : _Tone.plain),
         ),
-        _Row('Tags en vivo', formatNumber(plc.totalTags)),
+        _Row(
+          'Grabado',
+          !rec.isActive ? 'Detenido' : (rec.isPaused ? 'En pausa' : '● Activo'),
+          rec.isActive ? _Tone.alert : _Tone.plain,
+        ),
+        if (rec.isActive)
+          _Row('Registros', formatNumber(rec.records))
+        else
+          _Row('Tags en vivo', formatNumber(plc.totalTags)),
       ];
     } else {
       rows = [

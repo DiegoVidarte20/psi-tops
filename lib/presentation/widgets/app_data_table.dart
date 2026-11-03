@@ -117,17 +117,29 @@ class AppDataTable extends StatelessWidget {
             builder: (context, c) => Scrollbar(
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                child: SizedBox(
-                  width: math.max(c.maxWidth, minWidth),
-                  child: Table(
-                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                    columnWidths: {
-                      for (var i = 0; i < columns.length; i++)
-                        i: columns[i].flex
-                            ? const FlexColumnWidth()
-                            : const IntrinsicColumnWidth(),
-                    },
-                    children: [header, ...body],
+                // Ancho = el que pide el contenido, nunca menos que la tarjeta
+                // (ni que [minWidth]). Si el contenido no entra, scroll
+                // horizontal; si entra, la columna flex reparte el sobrante.
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: math.max(c.maxWidth, minWidth),
+                  ),
+                  child: IntrinsicWidth(
+                    child: Table(
+                      defaultVerticalAlignment:
+                          TableCellVerticalAlignment.middle,
+                      columnWidths: {
+                        for (var i = 0; i < columns.length; i++)
+                          i: columns[i].flex
+                              // Al menos su contenido; además reparte lo que sobra.
+                              ? const MaxColumnWidth(
+                                  IntrinsicColumnWidth(),
+                                  FlexColumnWidth(),
+                                )
+                              : const IntrinsicColumnWidth(),
+                      },
+                      children: [header, ...body],
+                    ),
                   ),
                 ),
               ),

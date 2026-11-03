@@ -6,6 +6,7 @@ import '../../../../data/mock/variables_data.dart';
 import '../../../widgets/app_card.dart';
 import '../../../widgets/app_data_table.dart';
 import '../../../widgets/select_field.dart';
+import 'shifts_tab.dart';
 
 enum ConfigTab { variables, turnos, usuarios }
 
@@ -91,29 +92,8 @@ class _ConfigTablesState extends State<ConfigTables> {
           ),
         );
       case ConfigTab.turnos:
-        return section(
-          Text('Turnos de producción', style: title),
-          AppDataTable(
-            minWidth: 560,
-            columns: const [
-              AppTableColumn('Turno'),
-              AppTableColumn('Inicio'),
-              AppTableColumn('Fin'),
-              AppTableColumn('Reporte', flex: true),
-              AppTableColumn('Estado'),
-            ],
-            rows: [
-              for (final s in shiftConfig)
-                AppTableRow([
-                  t(s.name, bold),
-                  t(s.start, mono),
-                  t(s.end, mono),
-                  t(s.report, muted),
-                  const TablePill('Activo'),
-                ]),
-            ],
-          ),
-        );
+        // Turnos reales de la API (crear / editar / eliminar).
+        return const ShiftsTab();
       case ConfigTab.usuarios:
         return section(
           Text('Usuarios con acceso', style: title),

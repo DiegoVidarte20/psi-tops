@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../core/state/plc_controller.dart';
+import '../../../../core/state/recording_controller.dart';
+import '../../../../core/utils/format.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../data/models/plc.dart';
@@ -49,13 +51,14 @@ class _PlcListState extends State<PlcList> {
   @override
   Widget build(BuildContext context) {
     final ctrl = PlcScope.of(context);
+    final rec = RecordingScope.of(context);
     final q = _query.trim().toLowerCase();
     final visible = ctrl.plcs.where((p) {
       final connected = p.status == PlcStatus.connected;
       if (_filter == _Filter.connected && !connected) return false;
       if (_filter == _Filter.disconnected && connected) return false;
       return q.isEmpty ||
-          '${p.displayName} ${p.id} ${p.host ?? ''} ${p.model ?? ''}'
+          '${p.displayName} ${p.name ?? ''} ${p.id} ${p.host ?? ''} ${p.model ?? ''}'
               .toLowerCase()
               .contains(q);
     }).toList();
@@ -125,6 +128,8 @@ class _PlcListState extends State<PlcList> {
             _PlcRow(
               plc: visible[i],
               tags: ctrl.tagCountOf(visible[i].id),
+              recCount: rec.countOf(visible[i].id),
+              recording: rec.isActive,
               active: visible[i].id == widget.selectedId,
               onTap: () => widget.onSelect(visible[i].id),
             ),
@@ -148,19 +153,25 @@ class _PlcRow extends StatelessWidget {
   const _PlcRow({
     required this.plc,
     required this.tags,
+    this.recCount = 0,
+    this.recording = false,
     required this.active,
     required this.onTap,
   });
 
   final PlcInfo plc;
   final int tags;
+
+  /// Variables marcadas para grabar (y si el grabado está en marcha).
+  final int recCount;
+  final bool recording;
   final bool active;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    // Título: solo la IP. Debajo: familia · tags.
     final details = [
-      plc.host ?? plc.id,
       plc.family ?? plc.model?.replaceFirst('Siemens ', ''),
       '$tags tags',
     ].whereType<String>().join(' · ');
@@ -207,7 +218,7 @@ class _PlcRow extends StatelessWidget {
                         children: [
                           Flexible(
                             child: Text(
-                              plc.displayName,
+                              plc.ip,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: AppText.sans(
@@ -245,7 +256,11 @@ class _PlcRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 10),
-                if (plc.transport != null) TransportChip(plc.transport!),
+                if (recCount > 0) ...[
+                  _RecBadge(count: recCount, recording: recording),
+                  const SizedBox(width: 6),
+                ] else if (plc.transport != null)
+                  TransportChip(plc.transport!),
                 const SizedBox(width: 4),
                 const Icon(
                   LucideIcons.chevronRight,
@@ -259,6 +274,34 @@ class _PlcRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// "73 a grabar" (azul) o "● 73 grabando" (rojo).
+class _RecBadge extends StatelessWidget {
+  const _RecBadge({required this.count, required this.recording});
+
+  final int count;
+  final bool recording;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: recording ? AppColors.stop : AppColors.primary,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Text(
+      recording
+          ? '● ${formatNumber(count)} grabando'
+          : '${formatNumber(count)} a grabar',
+      softWrap: false,
+      style: AppText.mono(
+        size: 11,
+        weight: FontWeight.w600,
+        color: Colors.white,
+      ),
+    ),
+  );
 }
 
 /// Chip "OPC UA" / "S7comm".

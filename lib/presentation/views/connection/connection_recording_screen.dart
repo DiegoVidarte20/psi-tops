@@ -16,9 +16,10 @@ import '../../widgets/responsive_grid.dart';
 import 'widgets/add_plc_sheet.dart';
 import 'widgets/plc_detail.dart';
 import 'widgets/plc_list.dart';
+import 'widgets/recording_card.dart';
 
-/// Conexión con los PLC Siemens a través de la API (FastAPI + WebSocket).
-/// El grabado en base de datos vuelve cuando exista su endpoint.
+/// Conexión con los PLC Siemens a través de la API (FastAPI + WebSocket) y
+/// grabado de variables (por ahora en duro, ver RecordingController).
 class ConnectionRecordingScreen extends StatelessWidget {
   const ConnectionRecordingScreen({super.key});
 
@@ -113,47 +114,74 @@ class _ConnectionBodyState extends State<_ConnectionBody> {
 
     final online = ctrl.socketConnected;
     final last = ctrl.lastValueAt;
-    final kpis = ResponsiveGrid(
-      columns: context.isXl ? 4 : 2,
-      gap: 12,
-      children: [
-        KpiCard(
-          label: 'PLC conectados',
-          value: '${ctrl.connectedCount}',
-          unit: '/ ${ctrl.total}',
-          valueColor: ctrl.connectedCount > 0 ? AppColors.run : AppColors.ink,
-          sub: ctrl.total == 0
-              ? 'Ningún PLC agregado'
-              : ctrl.errorCount > 0
-              ? '${ctrl.errorCount} sin conexión · revisar red'
-              : ctrl.connectingCount > 0
-              ? '${ctrl.connectingCount} conectando…'
-              : 'Todos en línea',
-          subColor: ctrl.errorCount > 0 ? AppColors.stop : AppColors.inkMuted,
+    final cards = <Widget>[
+      KpiCard(
+        label: 'PLC conectados',
+        value: '${ctrl.connectedCount}',
+        unit: '/ ${ctrl.total}',
+        valueColor: ctrl.connectedCount > 0 ? AppColors.run : AppColors.ink,
+        sub: ctrl.total == 0
+            ? 'Ningún PLC agregado'
+            : ctrl.errorCount > 0
+            ? '${ctrl.errorCount} sin conexión · revisar red'
+            : ctrl.connectingCount > 0
+            ? '${ctrl.connectingCount} conectando…'
+            : 'Todos en línea',
+        subColor: ctrl.errorCount > 0 ? AppColors.stop : AppColors.inkMuted,
+      ),
+      KpiCard(
+        label: 'Tags en vivo',
+        value: formatNumber(ctrl.totalTags),
+        sub: last == null
+            ? 'Sin valores todavía'
+            : 'Último valor ${formatClock(last)}',
+      ),
+      KpiCard(
+        label: 'Servidor',
+        value: online ? 'En línea' : (ctrl.loaded ? 'Sin conexión' : '…'),
+        valueSize: 24,
+        valueColor: online ? AppColors.run : AppColors.stop,
+        sub: online
+            ? 'WebSocket conectado · datos en vivo'
+            : 'Reintentando · se actualiza cada 5 s',
+      ),
+      KpiCard(
+        label: 'Clientes conectados',
+        value: '${ctrl.clients}',
+        sub: 'Pantallas viendo el servidor',
+      ),
+    ];
+    // La tarjeta de grabado es el control (no hay barra aparte).
+    // Web ancha: 5 en fila. Tablet: 2×2 + grabado a la derecha.
+    // Celular: 2×2 + grabado a todo el ancho debajo.
+    final Widget kpis;
+    if (context.isXl) {
+      kpis = ResponsiveGrid(
+        columns: 5,
+        gap: 12,
+        children: [...cards, const RecordingCard()],
+      );
+    } else if (context.isMd) {
+      kpis = IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ResponsiveGrid(columns: 2, gap: 12, children: cards),
+            ),
+            const SizedBox(width: 12),
+            const SizedBox(width: 300, child: RecordingCard()),
+          ],
         ),
-        KpiCard(
-          label: 'Tags en vivo',
-          value: formatNumber(ctrl.totalTags),
-          sub: last == null
-              ? 'Sin valores todavía'
-              : 'Último valor ${formatClock(last)}',
-        ),
-        KpiCard(
-          label: 'Servidor',
-          value: online ? 'En línea' : (ctrl.loaded ? 'Sin conexión' : '…'),
-          valueSize: 24,
-          valueColor: online ? AppColors.run : AppColors.stop,
-          sub: online
-              ? 'WebSocket conectado · datos en vivo'
-              : 'Reintentando · se actualiza cada 5 s',
-        ),
-        KpiCard(
-          label: 'Clientes conectados',
-          value: '${ctrl.clients}',
-          sub: 'Pantallas viendo el servidor',
-        ),
-      ],
-    );
+      );
+    } else {
+      kpis = ResponsiveGrid(
+        columns: 2,
+        gap: 12,
+        span: (i) => i == 4 ? 2 : 1,
+        children: [...cards, const RecordingCard()],
+      );
+    }
 
     final Widget content;
     // Con datos guardados en el dispositivo se muestran sin esperar a la API.

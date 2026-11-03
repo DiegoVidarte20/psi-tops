@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:psi_tops/core/theme/app_colors.dart';
+import 'package:psi_tops/core/utils/save_file.dart';
 import 'package:psi_tops/main.dart';
 import 'package:psi_tops/presentation/layout/app_logo.dart';
 import 'package:psi_tops/presentation/views/connection/widgets/add_plc_sheet.dart';
@@ -332,6 +333,37 @@ void main() {
         )
         .first;
 
+    testWidgets('gráfica de velocidad: acercar, mover y restablecer', (
+      tester,
+    ) async {
+      await openHistory(tester, const Size(1440, 900));
+      Future<void> tap(String k) async {
+        await tester.ensureVisible(find.byKey(ValueKey(k)));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey(k)));
+        await tester.pumpAndSettle();
+      }
+
+      expect(
+        find.text('Rueda del mouse o pellizco para acercar'),
+        findsOneWidget,
+      );
+      await tap('chart-zoom-in');
+      await tap('chart-zoom-in');
+      expect(find.text('×4.0 · arrastre para moverse'), findsOneWidget);
+      // Con zoom, el eje X muestra horas ("09/10 · 06:00").
+      expect(find.textContaining(':00'), findsWidgets);
+      await tap('chart-pan-right');
+      await tap('chart-zoom-out');
+      expect(find.text('×2.0 · arrastre para moverse'), findsOneWidget);
+      await tap('chart-reset');
+      expect(
+        find.text('Rueda del mouse o pellizco para acercar'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('web: filtros en 6 columnas, KPIs y gráficas', (tester) async {
       await openHistory(tester, const Size(1440, 900));
 
@@ -503,14 +535,21 @@ void main() {
   });
 
   group('Base de datos', () {
-    Future<void> openDb(WidgetTester tester, Size size) async {
+    /// Abre la sección con lecturas simuladas en Plc_VR ([server]).
+    Future<FakePlcServer> openDb(
+      WidgetTester tester,
+      Size size, [
+      FakePlcServer? server,
+    ]) async {
+      final s = server ?? dbServer();
       setScreen(tester, size);
-      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
+      await tester.pumpWidget(MyApp(plcController: testPlc(s).ctrl));
       await tester.pump();
       tester
           .state<NavigatorState>(find.byType(Navigator).first)
           .pushReplacementNamed('/base-datos');
       await tester.pumpAndSettle();
+      return s;
     }
 
     Finder vScroll() => find
@@ -525,14 +564,32 @@ void main() {
       scrollable: vScroll(),
     );
 
-    // Integrado 1A: 12 del diseño + 300×2 velocidades + 50 estados = 662
-    const total = '662 registros filtrados';
+    /// Parámetros de la última consulta a GET /plc-vr (hay otras llamadas,
+    /// como el estado del grabado, entre medio).
+    Map<String, String> lastQuery(FakePlcServer s) => s.requests
+        .lastWhere((r) => r.url.path == '/plc-vr')
+        .url
+        .queryParameters;
 
-    testWidgets('web: columna de filtros + tabla + resumen', (tester) async {
+    // dbServer(): 60 lecturas de hoy (PLC_1, 2 variables alternadas).
+    const total = '60 registros filtrados';
+
+    testWidgets('web: filtros (sin Línea) + tabla con lecturas de Plc_VR', (
+      tester,
+    ) async {
       await openDb(tester, const Size(1440, 900));
       expect(find.text('Filtros de consulta'), findsOneWidget);
       expect(find.text('Tabla de registros'), findsOneWidget);
+      expect(find.text('LÍNEA'), findsNothing);
+      expect(find.text('Línea'), findsNothing);
       expect(find.textContaining('$total · mostrando 1 – 25'), findsOneWidget);
+      // La más nueva primero, con su máquina y turno.
+      expect(find.text('60'), findsWidgets);
+      expect(find.text('PLC_1'), findsWidgets);
+      expect(find.text('Turno 1'), findsWidgets); // columna Turno
+      // Resumen real de abajo.
+      expect(find.text('Datos guardados (Plc_VR)'), findsOneWidget);
+      expect(find.text('Conectada'), findsOneWidget);
       // xl: columna izquierda de 280 px a la izquierda de la tabla
       final filters = tester.getRect(find.text('Filtros de consulta'));
       final table = tester.getRect(find.text('Tabla de registros'));
@@ -541,35 +598,100 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('paginación: páginas, flechas y filas por página', (
-      tester,
-    ) async {
-      await openDb(tester, const Size(1440, 900));
+    testWidgets('paginación del servidor y filas por página', (tester) async {
+      final server = await openDb(tester, const Size(1440, 900));
       await showPager(tester);
-      // 662 / 25 = 27 páginas -> ‹ 1 2 3 … 27 ›
-      expect(find.text('27'), findsOneWidget);
-
-      await tester.tap(find.text('2').last);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('mostrando 26 – 50'), findsOneWidget);
-
+      // 60 / 25 = 3 páginas
+      expect(find.text('3'), findsWidgets);
       await tester.tap(find.bySemanticsLabel('Página siguiente'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('mostrando 51 – 75'), findsOneWidget);
+      expect(find.textContaining('mostrando 26 – 50'), findsOneWidget);
+      expect(lastQuery(server)['pagina'], '2');
 
-      await tester.tap(find.text('27'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('mostrando 651 – 662'), findsOneWidget);
-
-      // 100 filas por página -> vuelve a la página 1, 7 páginas
-      await tester.tap(find.byType(DropdownButton<int>));
+      await tester.tap(find.byType(DropdownButton<int>).last);
       await tester.pumpAndSettle();
       await tester.tap(find.text('100').last);
       await tester.pumpAndSettle();
-      expect(find.textContaining('mostrando 1 – 100'), findsOneWidget);
-      await showPager(tester);
-      expect(find.text('7'), findsOneWidget);
-      expect(find.text('27'), findsNothing);
+      expect(find.textContaining('mostrando 1 – 60'), findsOneWidget);
+      expect(lastQuery(server)['limite'], '100');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('filtrar por variable consulta a la API', (tester) async {
+      final server = await openDb(tester, const Size(1440, 900));
+      await tester.tap(find.text('Todas las variables').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Data.Real32.1.Value').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aplicar filtros'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('30 registros filtrados'), findsOneWidget);
+      final q = lastQuery(server);
+      expect(q['variable'], 'Data.Real32.1.Value');
+      expect(q['desde'], isNotNull);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+    });
+
+    testWidgets('orden: más antiguos primero (desde el registro 1)', (
+      tester,
+    ) async {
+      final server = await openDb(tester, const Size(1440, 900));
+      expect(lastQuery(server)['orden'], 'desc');
+      expect(find.textContaining('más nuevos primero'), findsWidgets);
+
+      // Clic en el encabezado ID invierte el orden.
+      await tester.tap(find.bySemanticsLabel(RegExp('Ordenar por id')));
+      await tester.pumpAndSettle();
+      expect(lastQuery(server)['orden'], 'asc');
+      expect(lastQuery(server)['pagina'], '1');
+      expect(find.textContaining('más antiguos primero'), findsWidgets);
+      // La primera fila es la 1.
+      final ids = tester
+          .widgetList<Text>(find.text('1'))
+          .where((t) => t.style?.fontFamily?.contains('Mono') ?? false);
+      expect(ids, isNotEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('exportar a Excel con los filtros aplicados', (tester) async {
+      final saved = <String>[];
+      final before = fileSaver;
+      fileSaver = (name, bytes, mime) async {
+        saved.add(name);
+        return true;
+      };
+      addTearDown(() => fileSaver = before);
+
+      final server = await openDb(tester, const Size(1440, 900));
+      await tester.tap(find.text('Todas las variables').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Data.Real32.1.Value').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aplicar filtros'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const ValueKey('db-export')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('db-export')));
+      await tester.pumpAndSettle();
+
+      final b = server.lastExport!;
+      expect(b['variables'], ['Data.Real32.1.Value']);
+      expect(b['desde'], isNotNull);
+      expect(b['hasta'], isNotNull);
+      expect(b['titulo'], contains('Data.Real32.1.Value'));
+      expect(saved.single, startsWith('psi_top_'));
+      expect(saved.single, endsWith('.xlsx'));
+      expect(find.text('Excel exportado'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+    });
+
+    testWidgets('las columnas marcadas son las de la tabla', (tester) async {
+      await openDb(tester, const Size(1440, 900));
+      expect(find.text('DB_OPCUA_Test.Data.Real32.1.Value'), findsNothing);
+      await tester.tap(find.text('Tag del PLC'));
+      await tester.pumpAndSettle();
+      expect(find.text('DB_OPCUA_Test.Data.Real32.1.Value'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
@@ -577,28 +699,17 @@ void main() {
       await openDb(tester, const Size(1440, 900));
       await tester.enterText(find.byType(TextField), 'zzz-no-existe');
       await tester.pumpAndSettle();
-      expect(find.textContaining('0 registros filtrados'), findsOneWidget);
       expect(
-        find.text('Ningún registro coincide con «zzz-no-existe».'),
+        find.text('Ninguna fila de esta página coincide con «zzz-no-existe».'),
         findsOneWidget,
       );
     });
 
-    testWidgets('aplicar filtros (todas las máquinas) cambia el total', (
-      tester,
-    ) async {
-      await openDb(tester, const Size(1440, 900));
-      await tester.tap(find.text('Integrado 1A').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Todas las máquinas').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Aplicar filtros'));
-      await tester.pump();
-      expect(
-        find.textContaining('3\u00A0262 registros filtrados'),
-        findsOneWidget,
-      );
-      await tester.pumpAndSettle(const Duration(seconds: 5));
+    testWidgets('API caída: la tabla dice por qué', (tester) async {
+      final s = dbServer()..down = true;
+      await openDb(tester, const Size(1440, 900), s);
+      expect(find.textContaining('No se pudo consultar la base'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('pestañas de configuración', (tester) async {
@@ -608,11 +719,51 @@ void main() {
       expect(find.text('Carlos Huamán'), findsOneWidget);
       await tester.tap(find.text('Turnos'));
       await tester.pumpAndSettle();
-      expect(find.text('Cierre 14:05 · Excel'), findsOneWidget);
+      expect(find.text('Crear turno'), findsOneWidget);
+      expect(find.text('Reporte'), findsNothing);
       await tester.tap(find.text('Variables por máquina'));
       await tester.pumpAndSettle();
       expect(find.text('DB_DATA.VEL_SALIDA'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('turnos: crear, editar y eliminar con la API', (tester) async {
+      final server = await openDb(tester, const Size(1440, 900));
+      await tester.tap(find.text('Turnos'));
+      await tester.pumpAndSettle();
+      // El de dbServer(), con sus horas reales.
+      expect(find.text('Turno 1'), findsOneWidget);
+      expect(find.text('Activo'), findsOneWidget);
+
+      // Crear
+      await tester.tap(find.byKey(const ValueKey('shift-new')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Turno 2');
+      await tester.tap(find.byKey(const ValueKey('shift-save')));
+      await tester.pumpAndSettle();
+      expect(server.turnos, hasLength(2));
+      final t2 = server.turnos.last;
+      expect(t2['turno'], 'Turno 2');
+      expect(t2['estado'], 'abierto');
+      expect(t2['inicio'], endsWith('T06:00:00'));
+      expect(t2['fin'], endsWith('T14:00:00'));
+      expect(find.text('Turno 2'), findsOneWidget);
+
+      // Editar
+      await tester.tap(find.byKey(ValueKey('shift-edit|${t2['id']}')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Turno 3');
+      await tester.tap(find.byKey(const ValueKey('shift-save')));
+      await tester.pumpAndSettle();
+      expect(server.turnos.last['turno'], 'Turno 3');
+
+      // Eliminar (pide confirmación)
+      await tester.tap(find.byKey(ValueKey('shift-del|${t2['id']}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Eliminar'));
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+      expect(server.turnos, hasLength(1));
+      expect(find.text('Turno 3'), findsNothing);
     });
 
     testWidgets('móvil: apilado, tabla con scroll y paginación', (
@@ -623,8 +774,6 @@ void main() {
       final filters = tester.getRect(find.text('Filtros de consulta'));
       final table = tester.getRect(find.text('Tabla de registros'));
       expect(table.top, greaterThan(filters.bottom));
-      // móvil: 0 vecinos -> ‹ 1 … 27 ›
-      expect(find.text('27'), findsOneWidget);
       await tester.tap(find.bySemanticsLabel('Página siguiente'));
       await tester.pumpAndSettle();
       expect(find.textContaining('mostrando 26 – 50'), findsOneWidget);
@@ -669,9 +818,9 @@ void main() {
       await openConn(tester, const Size(1440, 900), demoServer());
       expect(find.text('PLC Siemens'), findsOneWidget);
       expect(inSidebar('1 / 2'), findsOneWidget); // sidebar
-      // lista: IP · familia · tags, y estado de cada uno
-      expect(find.text('192.168.0.1 · S7-1500 · 4 tags'), findsOneWidget);
-      expect(find.text('192.168.0.3 · S7-1500 · 1 tags'), findsOneWidget);
+      // lista sin nombre: IP de título y familia · tags debajo
+      expect(find.text('S7-1500 · 4 tags'), findsOneWidget);
+      expect(find.text('S7-1500 · 1 tags'), findsOneWidget);
       expect(find.text('Desconectado'), findsOneWidget);
       // detalle del primero (CPU 1516) a la derecha de la lista
       expect(find.text('opc.tcp://192.168.0.1:4840'), findsOneWidget);
@@ -693,6 +842,9 @@ void main() {
       expect(find.text('PERIOD'), findsOneWidget);
       expect(find.text('[0]'), findsOneWidget); // fila = elemento
       expect(find.text('22,5'), findsOneWidget);
+      // La matriz se ve de verdad (filas con alto, no de 0 px).
+      expect(tester.getSize(find.text('22,5')).height, greaterThan(10));
+      expect(tester.getSize(find.text('VALUE')).height, greaterThan(10));
       expect(find.text('500 ms'), findsOneWidget);
       // plegar el array oculta su matriz
       await tester.tap(find.text('Data.Real32'));
@@ -785,6 +937,79 @@ void main() {
       await tester.ensureVisible(find.text('[19]'));
       await tester.pumpAndSettle();
       expect(tester.getRect(find.text('[19]')).bottom, lessThanOrEqualTo(844));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('grabado: marcar variables, iniciar, grabar y detener', (
+      tester,
+    ) async {
+      final server = demoServer()..addShift('Turno 1');
+      await openConn(tester, const Size(1440, 900), server);
+      expect(find.text('Marque las variables que quiere grabar'), findsOneWidget);
+      expect(find.text('Detenido'), findsWidgets); // tarjeta + sidebar
+
+      Future<void> tapKey(String k) async {
+        await tester.ensureVisible(find.byKey(ValueKey(k)));
+        await tester.pump();
+        await tester.tap(find.byKey(ValueKey(k)));
+        await tester.pump();
+      }
+
+      // Una variable suelta…
+      await tapKey('rec|DB_OPCUA_Test.var_plc2');
+      expect(find.text('1 variable lista · 1 PLC'), findsOneWidget);
+      expect(find.text('1 a grabar'), findsOneWidget); // lista de PLC
+      // …y la columna Value del array en todos sus elementos.
+      await tapKey('rec-col|Data.Real32|Value');
+      expect(find.text('2 variables listas · 1 PLC'), findsOneWidget);
+      expect(find.text('2 / 4'), findsOneWidget); // fila del DB
+
+      // Iniciar -> diálogo con el resumen -> Iniciar
+      await tapKey('rec-start');
+      await tester.pumpAndSettle();
+      expect(find.text('QUÉ SE VA A GRABAR'), findsOneWidget);
+      // Se elige el turno (en vez de escribir un nombre).
+      expect(find.text('Turno 1 · 06:00 – 14:00'), findsOneWidget);
+      expect(find.text('Data.Real32'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('rec-confirm')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('GRABANDO · TURNO 1'), findsOneWidget);
+      expect(server.hist['id_turnos'], 1);
+      expect(find.text('Grabado iniciado'), findsOneWidget);
+      expect(find.text('● 2 grabando'), findsOneWidget);
+
+      // Se subió la selección al historizador y empezó a guardar en la BD.
+      expect(server.hist['activo'], isTrue);
+      expect((server.hist['tags'] as List), hasLength(2));
+      expect(server.hist['modo'], 'muestreo');
+      // Los registros guardados vienen del turno (se consulta cada 2 s).
+      server.addReadings(6);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(find.textContaining('6 registros'), findsOneWidget);
+
+      // Mientras graba, la selección está bloqueada.
+      expect(
+        find.textContaining('La selección está bloqueada'),
+        findsOneWidget,
+      );
+      await tapKey('rec|DB_OPCUA_Test.var_plc2');
+      expect(find.text('● 2 grabando'), findsOneWidget);
+
+      // Detener (pide confirmación)
+      await tester.tap(find.byKey(const ValueKey('rec-stop')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Detener'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Grabado detenido'), findsOneWidget); // aviso
+      expect(server.hist['activo'], isFalse);
+      // El turno queda abierto para volver a usarlo.
+      expect(server.turnos.single['estado'], 'abierto');
+      expect(find.text('2 variables listas · 1 PLC'), findsOneWidget);
+      expect(find.text('2 a grabar'), findsOneWidget); // la selección queda
       expect(tester.takeException(), isNull);
     });
 

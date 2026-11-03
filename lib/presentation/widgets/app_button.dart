@@ -142,9 +142,12 @@ class _AppButtonState extends State<AppButton> {
                       data: IconThemeData(color: c.fg, size: 16),
                       child: widget.icon!,
                     ),
-                    const SizedBox(width: 8),
+                    // Botón solo con ícono: sin hueco ni texto vacío.
+                    if (widget.label.isNotEmpty) const SizedBox(width: 8),
                   ],
-                  if (widget.expand)
+                  if (widget.label.isEmpty)
+                    const SizedBox.shrink()
+                  else if (widget.expand)
                     // Ancho fijo: si el texto no entra, se achica en vez de desbordar.
                     Flexible(
                       child: FittedBox(fit: BoxFit.scaleDown, child: label),

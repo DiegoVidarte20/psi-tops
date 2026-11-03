@@ -2,10 +2,6 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../core/utils/format.dart';
-import '../../../../data/mock/database_data.dart';
-import '../../../../data/mock/history_data.dart';
-import '../../../../data/mock/lines_data.dart';
-import '../../../../data/mock/machines_data.dart';
 import '../../../widgets/app_button.dart';
 import '../../../widgets/app_card.dart';
 import '../../../widgets/app_toast.dart';
@@ -13,7 +9,8 @@ import '../../../widgets/date_time_field.dart';
 import '../../../widgets/select_field.dart';
 import '../logic/database_controller.dart';
 
-/// "Filtros de consulta" (components/database/QueryFiltersPanel.tsx).
+/// "Filtros de consulta" sobre las lecturas guardadas (`GET /plc-vr`).
+/// Máquina, variable y turno salen de lo que hay en la base.
 class QueryFiltersPanel extends StatelessWidget {
   const QueryFiltersPanel({super.key, required this.ctrl});
 
@@ -22,10 +19,18 @@ class QueryFiltersPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final f = ctrl.draft;
-    final minDate = DateTime(dataNow.year - 5, dataNow.month, dataNow.day);
-    final maxDate = DateTime.now().add(const Duration(days: 1));
+    final now = DateTime.now();
+    final minDate = DateTime(now.year - 5, now.month, now.day);
+    final maxDate = now.add(const Duration(days: 1));
 
     Widget gap([double h = 12]) => SizedBox(height: h);
+
+    // Si la opción elegida ya no existe, vuelve a "todas".
+    final machine = ctrl.machines.contains(f.machine) ? f.machine : '';
+    final vars = ctrl.variablesFor(machine);
+    final variable = vars.contains(f.variable) ? f.variable : '';
+    final shiftId = ctrl.shift(f.shiftId) == null ? 0 : f.shiftId!;
+    final state = ctrl.states.contains(f.state) ? f.state : '';
 
     return AppCard(
       padding: const EdgeInsets.all(16),
@@ -84,32 +89,19 @@ class QueryFiltersPanel extends StatelessWidget {
           ),
           gap(),
           SelectField<String>(
-            label: 'Línea',
-            value: f.line,
-            options: {
-              'todas': 'Todas las líneas',
-              for (final l in productionLines) '${l.id}': l.name,
-            },
-            onChanged: (v) => ctrl.updateDraft((d) => d.line = v),
-          ),
-          gap(),
-          SelectField<String>(
             label: 'Máquina',
-            value: f.machine,
+            value: machine,
             options: {
-              'todas': 'Todas las máquinas',
-              for (final m in machines) m.id: m.name,
+              '': 'Todas las máquinas',
+              for (final m in ctrl.machines) m: m,
             },
-            onChanged: (v) => ctrl.updateDraft((d) => d.machine = v),
+            onChanged: ctrl.setMachine,
           ),
           gap(),
           SelectField<String>(
             label: 'Variable',
-            value: f.variable,
-            options: {
-              'todas': 'Todas las variables',
-              for (final v in historyVariables) v.key: v.label,
-            },
+            value: variable,
+            options: {'': 'Todas las variables', for (final v in vars) v: v},
             onChanged: (v) => ctrl.updateDraft((d) => d.variable = v),
           ),
           gap(),
@@ -117,27 +109,25 @@ class QueryFiltersPanel extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: SelectField<String>(
+                child: SelectField<int>(
                   label: 'Turno',
-                  value: f.shift,
-                  options: const {
-                    'todos': 'Todos',
-                    'T1': 'T1',
-                    'T2': 'T2',
-                    'T3': 'T3',
+                  value: shiftId,
+                  options: {
+                    0: 'Todos',
+                    for (final s in ctrl.shifts) s.id: ctrl.shiftOption(s),
                   },
-                  onChanged: (v) => ctrl.updateDraft((d) => d.shift = v),
+                  onChanged: (v) =>
+                      ctrl.updateDraft((d) => d.shiftId = v == 0 ? null : v),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: SelectField<String>(
                   label: 'Estado',
-                  value: f.state,
-                  options: const {
-                    'cualquiera': 'Cualquiera',
-                    'marcha': 'En marcha',
-                    'detenida': 'Detenida',
+                  value: state,
+                  options: {
+                    '': 'Cualquiera',
+                    for (final s in ctrl.states) s: s,
                   },
                   onChanged: (v) => ctrl.updateDraft((d) => d.state = v),
                 ),
@@ -149,16 +139,28 @@ class QueryFiltersPanel extends StatelessWidget {
             children: [
               Expanded(
                 child: AppButton(
-                  label: 'Aplicar filtros',
+                  label: ctrl.loading ? 'Consultando…' : 'Aplicar filtros',
                   expand: true,
-                  onPressed: () {
-                    final n = ctrl.applyFilters();
-                    AppToast.success(
-                      context,
-                      'Filtros aplicados',
-                      description: '${formatNumber(n)} registros encontrados.',
-                    );
-                  },
+                  onPressed: ctrl.loading
+                      ? null
+                      : () async {
+                          final n = await ctrl.applyFilters();
+                          if (!context.mounted) return;
+                          if (ctrl.error != null) {
+                            AppToast.error(
+                              context,
+                              'No se pudo consultar',
+                              description: ctrl.error,
+                            );
+                          } else {
+                            AppToast.success(
+                              context,
+                              'Filtros aplicados',
+                              description:
+                                  '${formatNumber(n)} registros encontrados.',
+                            );
+                          }
+                        },
                 ),
               ),
               const SizedBox(width: 8),

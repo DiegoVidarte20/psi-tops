@@ -81,6 +81,37 @@ void main() {
       expect(reconnecting.status, PlcStatus.connecting);
     });
 
+    test('GET /plcs con plc_id vacío: el id es el de los tags (plc / IP)', () {
+      final plcs = PlcInfo.listFrom({
+        'plcs': [
+          {
+            'plc_id': '',
+            'plc': '192.168.0.1',
+            'host': '192.168.0.1',
+            'nombre': 'SIMATIC.S7-1500.OPC-UAServer:PLC_1',
+            'estado_conexion': 'conectado',
+            'num_tags': 506,
+          },
+          {
+            'plc_id': '',
+            'host': '192.168.0.3',
+            'nombre': 'SIMATIC.S7-1500.OPC-UA.Application:PLC_2',
+          },
+        ],
+      });
+      expect(plcs.map((p) => p.id), ['192.168.0.1', '192.168.0.3']);
+      expect(plcs.first.shortName, 'SIMATIC.S7-1500');
+      expect(plcs.first.displayName, 'SIMATIC.S7-1500 · 192.168.0.1');
+      expect(plcs.last.shortName, 'SIMATIC.S7-1500'); // OPC-UA.Application:PLC_2
+      expect(plcs.last.ip, '192.168.0.3');
+      final tag = LiveTag.fromJson({
+        'plc': '192.168.0.1',
+        'tag': 'DB_OPCUA_Test.Data.InitDone',
+        'value': true,
+      });
+      expect(tag.plcId, plcs.first.id);
+    });
+
     test('familia Siemens por el modelo', () {
       expect(siemensFamily('CPU 1516-3 PN/DP'), 'S7-1500');
       expect(siemensFamily('CPU 1511T-1 PN'), 'S7-1500');

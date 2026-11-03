@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/state/plc_controller.dart';
+import '../../../../core/state/recording_controller.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../core/utils/format.dart';
@@ -67,6 +68,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
 
   String _query = '';
   TagKind? _kind;
+  bool _onlySel = false;
   bool _flat = false;
   int _flatShown = _flatPage;
 
@@ -82,7 +84,8 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
   void _toggle(String key, bool current) =>
       setState(() => _open[key] = !current);
 
-  bool _matches(LiveTag t, String q) {
+  bool _matches(LiveTag t, String q, _Sel sel, bool onlySel) {
+    if (onlySel && !sel.has(t)) return false;
     if (_kind != null && tagKindOf(t) != _kind) return false;
     if (q.isEmpty) return true;
     return t.name.toLowerCase().contains(q) ||
@@ -92,11 +95,14 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
   @override
   Widget build(BuildContext context) {
     final ctrl = PlcScope.of(context);
+    final rec = RecordingScope.of(context);
+    final sel = _Sel(rec, widget.plc.id);
     final all = ctrl.tagsOf(widget.plc.id);
     final q = _query.trim().toLowerCase();
-    final filtering = q.isNotEmpty || _kind != null;
+    final onlySel = _onlySel && sel.selected.isNotEmpty;
+    final filtering = q.isNotEmpty || _kind != null || onlySel;
     final visible = filtering
-        ? all.where((t) => _matches(t, q)).toList()
+        ? all.where((t) => _matches(t, q, sel, onlySel)).toList()
         : all;
 
     final counts = <TagKind, int>{};
@@ -183,7 +189,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
               SizedBox(
                 width: context.isSm ? 240 : double.infinity,
                 child: TextInputField(
-                  hint: 'Buscar: Value, Alarm[3], Float…',
+                  hint: 'Buscar variable o tipo…',
                   prefixIcon: LucideIcons.search,
                   height: context.isSm ? 36 : 44,
                   fontSize: 13,
@@ -199,9 +205,21 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
       _KindChip(
         label: 'Todas',
         count: all.length,
-        active: _kind == null,
-        onTap: () => setState(() => _kind = null),
+        active: _kind == null && !onlySel,
+        onTap: () => setState(() {
+          _kind = null;
+          _onlySel = false;
+        }),
       ),
+      if (sel.selected.isNotEmpty)
+        _KindChip(
+          key: const ValueKey('rec-only'),
+          label: rec.isActive ? '● Grabando' : 'Solo marcadas',
+          count: sel.selected.length,
+          active: onlySel,
+          danger: rec.isActive,
+          onTap: () => setState(() => _onlySel = !_onlySel),
+        ),
       for (final k in TagKind.values)
         if ((counts[k] ?? 0) > 0)
           _KindChip(
@@ -235,6 +253,10 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
           _StaleBanner(status: widget.plc.status, lastAt: lastAt),
           const SizedBox(height: 12),
         ],
+        if (rec.locked && sel.selected.isNotEmpty) ...[
+          const _LockedNote(),
+          const SizedBox(height: 12),
+        ],
         if (all.isEmpty)
           _Empty(plc: widget.plc)
         else if (visible.isEmpty)
@@ -244,8 +266,15 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
             builder: (context, c) {
               final wide = c.maxWidth >= 560;
               final items = _flat
-                  ? _flatItems(visible, wide, stale)
-                  : _groupedItems(blocks, wide, stale, filtering, collapse);
+                  ? _flatItems(visible, wide, stale, sel)
+                  : _groupedItems(
+                      blocks,
+                      wide,
+                      stale,
+                      filtering,
+                      collapse,
+                      sel,
+                    );
               // Web: caja con scroll propio (como mucho 60 % de la ventana,
               // así siempre queda página para hacer scroll fuera de ella).
               // Celular: SIN caja: la tabla crece y se hace scroll con la
@@ -253,8 +282,10 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
               // Pocas filas: tampoco (no deja hueco vacío).
               final tall =
                   wide && (items.length > 14 || (!_flat && _hasOpenMatrix));
-              final boxH = (MediaQuery.sizeOf(context).height * 0.6)
-                  .clamp(320.0, 620.0);
+              final boxH = (MediaQuery.sizeOf(context).height * 0.6).clamp(
+                320.0,
+                620.0,
+              );
               final body = tall
                   ? SizedBox(
                       height: boxH,
@@ -337,6 +368,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
     List<LiveTag> tags,
     bool wide,
     bool stale,
+    _Sel sel,
   ) {
     final sorted = [...tags]..sort((a, b) => naturalCompare(a.name, b.name));
     final shown = sorted.take(_flatShown).toList();
@@ -348,6 +380,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
           indent: 0,
           wide: wide,
           stale: stale,
+          sel: sel,
         ),
       if (sorted.length > shown.length)
         () => _MoreRow(
@@ -365,16 +398,23 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
     bool stale,
     bool filtering,
     bool collapse,
+    _Sel sel,
   ) {
     final items = <Widget Function()>[];
     _hasOpenMatrix = false;
     for (final b in blocks) {
       final dbKey = 'db|${b.name}';
       final dbOpen = filtering || _isOpen(dbKey, byDefault: true);
+      final dbTags = [
+        for (final s in b.sections) ...s.tags,
+        for (final a in b.arrays) ...a.tags,
+      ];
       items.add(
         () => _GroupRow(
           name: b.name,
           count: b.count,
+          selected: sel.countOf(dbTags),
+          box: sel.box('rec-db|${b.name}', dbTags, 'todo ${b.name}'),
           detail: [
             if (b.looseCount > 0) '${b.looseCount} sueltas',
             if (b.structCount > 0)
@@ -398,6 +438,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
                 indent: 1,
                 wide: wide,
                 stale: stale,
+                sel: sel,
               ),
             );
           }
@@ -412,6 +453,8 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
                 ? _preview(s.tags.map((t) => t.leafName))
                 : null,
             count: s.tags.length,
+            selected: sel.countOf(s.tags),
+            box: sel.box('rec-sec|${s.name}', s.tags, 'estructura ${s.name}'),
             open: open,
             onTap: filtering ? null : () => _toggle(key, open),
           ),
@@ -425,6 +468,7 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
               indent: 2,
               wide: wide,
               stale: stale,
+              sel: sel,
             ),
           );
         }
@@ -436,6 +480,8 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
         items.add(
           () => _ArrayHeader(
             array: a,
+            selected: sel.countOf(a.tags),
+            box: sel.box('rec-arr|${a.name}', a.tags, 'array ${a.name}'),
             open: open,
             onTap: filtering ? null : () => _toggle(key, open),
           ),
@@ -452,12 +498,14 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
                   array: a,
                   limit: all ? null : _matrixRows,
                   stale: stale,
+                  sel: sel,
                   onToggleAll: toggleAll,
                 )
               : _ArrayCards(
                   array: a,
                   limit: all ? null : _cardRows,
                   stale: stale,
+                  sel: sel,
                   onToggleAll: toggleAll,
                 ),
         );
@@ -478,6 +526,184 @@ class _LiveTagsTableState extends State<LiveTagsTable> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Selección para el grabado
+// ---------------------------------------------------------------------------
+
+/// Lo que la tabla necesita del grabado para un PLC.
+class _Sel {
+  _Sel(this.rec, this.plcId) : selected = rec.selectedOf(plcId);
+
+  final RecordingController rec;
+  final String plcId;
+  final Set<String> selected;
+
+  /// Grabando o en pausa: la selección no se puede cambiar.
+  bool get locked => rec.locked;
+  bool get active => rec.isActive;
+
+  bool has(LiveTag t) => selected.contains(t.name);
+
+  /// La columna `valor` de Plc_VR es numérica: los textos no se graban.
+  static bool recordable(LiveTag t) => tagKindOf(t) != TagKind.text;
+
+  int countOf(Iterable<LiveTag> tags) => tags.where(has).length;
+
+  /// true = todos, false = ninguno, null = algunos (solo los que se pueden
+  /// grabar).
+  bool? stateOf(Iterable<LiveTag> tags) {
+    var on = 0, n = 0;
+    for (final t in tags.where(recordable)) {
+      n++;
+      if (has(t)) on++;
+    }
+    if (on == 0) return false;
+    return on == n ? true : null;
+  }
+
+  VoidCallback? toggleOne(LiveTag t) => locked || !recordable(t)
+      ? null
+      : () => rec.toggle(plcId, t.name);
+
+  /// Marca todos, o desmarca si ya estaban todos (salta los textos).
+  VoidCallback? toggleAll(List<LiveTag> tags) {
+    final ok = tags.where(recordable).toList();
+    if (locked || ok.isEmpty) return null;
+    return () => rec.setMany(
+      plcId,
+      ok.map((t) => t.name),
+      stateOf(ok) != true,
+    );
+  }
+
+  Widget box(String key, List<LiveTag> tags, String label) => _RecBox(
+    key: ValueKey(key),
+    state: stateOf(tags),
+    onTap: toggleAll(tags),
+    recording: active,
+    label: 'Grabar $label',
+  );
+}
+
+/// Casilla de grabado (tri-estado). Grabando: punto rojo en lo que se graba.
+class _RecBox extends StatelessWidget {
+  const _RecBox({
+    super.key,
+    required this.state,
+    required this.onTap,
+    required this.recording,
+    required this.label,
+  });
+
+  final bool? state;
+  final VoidCallback? onTap;
+  final bool recording;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    if (recording) {
+      return SizedBox(
+        width: 28,
+        height: 28,
+        child: Center(
+          child: state == false
+              ? const SizedBox.shrink()
+              : Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: state == true ? AppColors.stop : null,
+                    border: Border.all(color: AppColors.stop, width: 1.5),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+        ),
+      );
+    }
+    final on = state != false;
+    final box = AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      width: 16,
+      height: 16,
+      decoration: BoxDecoration(
+        color: on ? AppColors.primary : AppColors.white,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: on ? AppColors.primary : AppColors.lineStrong,
+          width: 1.5,
+        ),
+      ),
+      child: on
+          ? Icon(
+              state == true ? LucideIcons.check : LucideIcons.minus,
+              size: 12,
+              color: Colors.white,
+            )
+          : null,
+    );
+    // Sin acción = no se puede grabar (texto): casilla apagada.
+    final enabled = onTap != null;
+    final cell = Semantics(
+      checked: state == true,
+      mixed: state == null,
+      enabled: enabled,
+      label: label,
+      button: true,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Opacity(opacity: enabled ? 1 : 0.35, child: box),
+          ),
+        ),
+      ),
+    );
+    return enabled ? cell : Tooltip(message: label, child: cell);
+  }
+}
+
+/// Aviso: mientras se graba la selección está bloqueada.
+class _LockedNote extends StatelessWidget {
+  const _LockedNote();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    decoration: BoxDecoration(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Row(
+      children: [
+        const Icon(LucideIcons.lock, size: 15, color: AppColors.offlineStrong),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            'La selección está bloqueada mientras se graba. Para cambiar qué se graba, detenga el grabado.',
+            style: AppText.sans(size: 12.5, color: AppColors.offlineStrong),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// "73 / 506" cuando hay variables marcadas; si no, solo el total.
+Widget _countLabel(int selected, int count, Color plain) => Text(
+  selected > 0
+      ? '${formatNumber(selected)} / ${formatNumber(count)}'
+      : formatNumber(count),
+  style: AppText.mono(
+    size: 12,
+    weight: selected > 0 ? FontWeight.w600 : FontWeight.w400,
+    color: selected > 0 ? AppColors.primaryStrong : plain,
+  ),
+);
+
 String _timeAt(DateTime? t, {bool stale = false}) =>
     t == null ? '—' : (stale ? formatTagTime(t) : formatClock(t));
 
@@ -487,16 +713,21 @@ String _timeAt(DateTime? t, {bool stale = false}) =>
 
 class _KindChip extends StatelessWidget {
   const _KindChip({
+    super.key,
     required this.label,
     required this.count,
     required this.active,
     required this.onTap,
+    this.danger = false,
   });
 
   final String label;
   final int count;
   final bool active;
   final VoidCallback onTap;
+
+  /// Rojo (variables grabándose).
+  final bool danger;
 
   @override
   Widget build(BuildContext context) => _Tappable(
@@ -507,9 +738,15 @@ class _KindChip extends StatelessWidget {
         vertical: context.isSm ? 6 : 9,
       ),
       decoration: BoxDecoration(
-        color: active ? AppColors.primarySoft : AppColors.white,
+        color: active
+            ? (danger ? AppColors.stopSoft : AppColors.primarySoft)
+            : AppColors.white,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: active ? AppColors.primary : AppColors.line),
+        border: Border.all(
+          color: active
+              ? (danger ? AppColors.stop : AppColors.primary)
+              : (danger ? AppColors.stop.withValues(alpha: 0.4) : AppColors.line),
+        ),
       ),
       child: Text.rich(
         TextSpan(
@@ -519,14 +756,18 @@ class _KindChip extends StatelessWidget {
               style: AppText.sans(
                 size: 12.5,
                 weight: active ? FontWeight.w600 : FontWeight.w500,
-                color: active ? AppColors.primaryStrong : AppColors.inkMuted,
+                color: danger
+                    ? AppColors.stopStrong
+                    : (active ? AppColors.primaryStrong : AppColors.inkMuted),
               ),
             ),
             TextSpan(
               text: formatNumber(count),
               style: AppText.mono(
                 size: 12,
-                color: active ? AppColors.primaryStrong : AppColors.inkMuted,
+                color: danger
+                    ? AppColors.stopStrong
+                    : (active ? AppColors.primaryStrong : AppColors.inkMuted),
               ),
             ),
           ],
@@ -617,6 +858,7 @@ class _HeaderRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       child: Row(
         children: [
+          SizedBox(width: 34, child: h('Rec')),
           Expanded(flex: 5, child: h('Variable')),
           Expanded(flex: 2, child: h('Tipo')),
           Expanded(flex: 3, child: h('Valor', align: TextAlign.right)),
@@ -637,6 +879,8 @@ class _GroupRow extends StatelessWidget {
   const _GroupRow({
     required this.name,
     required this.count,
+    required this.selected,
+    required this.box,
     required this.detail,
     required this.open,
     this.onTap,
@@ -644,6 +888,8 @@ class _GroupRow extends StatelessWidget {
 
   final String name;
   final int count;
+  final int selected;
+  final Widget box;
   final String detail;
   final bool open;
   final VoidCallback? onTap;
@@ -656,41 +902,44 @@ class _GroupRow extends StatelessWidget {
         color: AppColors.primarySoft,
         border: Border(top: BorderSide(color: AppColors.line)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      padding: const EdgeInsets.fromLTRB(6, 3, 12, 3),
       child: Row(
         children: [
+          box,
+          const SizedBox(width: 2),
           _chevron(open, AppColors.primary),
           const SizedBox(width: 4),
           const Icon(LucideIcons.database, size: 13, color: AppColors.primary),
           const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              name,
+          // Expanded: ocupa todo el sobrante, así el conteo va al borde.
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: name,
+                    style: AppText.mono(
+                      size: 12.5,
+                      weight: FontWeight.w600,
+                      color: AppColors.primaryStrong,
+                    ),
+                  ),
+                  if (detail.isNotEmpty && context.isSm)
+                    TextSpan(
+                      text: '  · $detail',
+                      style: AppText.sans(
+                        size: 12,
+                        color: AppColors.primaryStrong,
+                      ),
+                    ),
+                ],
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppText.mono(
-                size: 12.5,
-                weight: FontWeight.w600,
-                color: AppColors.primaryStrong,
-              ),
             ),
           ),
-          if (detail.isNotEmpty && context.isSm) ...[
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                '· $detail',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.sans(size: 12, color: AppColors.primaryStrong),
-              ),
-            ),
-          ],
-          const Spacer(),
-          Text(
-            formatNumber(count),
-            style: AppText.mono(size: 12, color: AppColors.primaryStrong),
-          ),
+          const SizedBox(width: 8),
+          _countLabel(selected, count, AppColors.primaryStrong),
         ],
       ),
     ),
@@ -701,6 +950,8 @@ class _SectionRow extends StatelessWidget {
   const _SectionRow({
     required this.name,
     required this.count,
+    required this.selected,
+    required this.box,
     required this.open,
     this.preview,
     this.onTap,
@@ -709,6 +960,8 @@ class _SectionRow extends StatelessWidget {
   final String name;
   final String? preview;
   final int count;
+  final int selected;
+  final Widget box;
   final bool open;
   final VoidCallback? onTap;
 
@@ -721,36 +974,42 @@ class _SectionRow extends StatelessWidget {
         color: AppColors.white,
         border: Border(top: BorderSide(color: AppColors.lineSoft)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+      padding: const EdgeInsets.fromLTRB(6, 4, 12, 4),
       child: Row(
         children: [
+          box,
+          const SizedBox(width: 2),
           _chevron(open, AppColors.inkMuted),
           const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppText.mono(size: 12.5, weight: FontWeight.w600),
+          // Expanded: ocupa todo el sobrante, así el conteo va al borde.
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.mono(size: 12.5, weight: FontWeight.w600),
+                  ),
+                ),
+                if (preview != null && !open && context.isMd) ...[
+                  const SizedBox(width: 10),
+                  Flexible(
+                    flex: 3,
+                    child: Text(
+                      preview!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.sans(size: 12, color: AppColors.inkMuted),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
-          if (preview != null && !open && context.isMd) ...[
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                preview!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.sans(size: 12, color: AppColors.inkMuted),
-              ),
-            ),
-          ] else
-            const Spacer(),
           const SizedBox(width: 8),
-          Text(
-            formatNumber(count),
-            style: AppText.mono(size: 12, color: AppColors.inkMuted),
-          ),
+          _countLabel(selected, count, AppColors.inkMuted),
         ],
       ),
     ),
@@ -758,9 +1017,17 @@ class _SectionRow extends StatelessWidget {
 }
 
 class _ArrayHeader extends StatelessWidget {
-  const _ArrayHeader({required this.array, required this.open, this.onTap});
+  const _ArrayHeader({
+    required this.array,
+    required this.selected,
+    required this.box,
+    required this.open,
+    this.onTap,
+  });
 
   final TagArray array;
+  final int selected;
+  final Widget box;
   final bool open;
   final VoidCallback? onTap;
 
@@ -775,51 +1042,63 @@ class _ArrayHeader extends StatelessWidget {
           color: AppColors.white,
           border: Border(top: BorderSide(color: AppColors.lineSoft)),
         ),
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+        padding: const EdgeInsets.fromLTRB(6, 4, 12, 4),
         child: Row(
           children: [
+            box,
+            const SizedBox(width: 2),
             _chevron(open, AppColors.inkMuted),
             const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                array.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.mono(size: 12.5, weight: FontWeight.w600),
+            // Expanded: ocupa todo el sobrante, así el conteo va al borde.
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      array.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.mono(size: 12.5, weight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primarySoft,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      context.isSm ? 'ARRAY $range' : '[${array.length}]',
+                      style: AppText.mono(
+                        size: 10.5,
+                        weight: FontWeight.w600,
+                        color: AppColors.primaryStrong,
+                      ),
+                    ),
+                  ),
+                  if (context.isMd) ...[
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        '${array.length} elementos × ${array.fields.length} campos',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.sans(
+                          size: 12,
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppColors.primarySoft,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                context.isSm ? 'ARRAY $range' : '[${array.length}]',
-                style: AppText.mono(
-                  size: 10.5,
-                  weight: FontWeight.w600,
-                  color: AppColors.primaryStrong,
-                ),
-              ),
-            ),
-            if (context.isMd) ...[
-              const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  '${array.length} elementos × ${array.fields.length} campos',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.sans(size: 12, color: AppColors.inkMuted),
-                ),
-              ),
-            ],
-            const Spacer(),
-            Text(
-              formatNumber(array.count),
-              style: AppText.mono(size: 12, color: AppColors.inkMuted),
-            ),
+            _countLabel(selected, array.count, AppColors.inkMuted),
           ],
         ),
       ),
@@ -834,6 +1113,7 @@ class _TagRow extends StatelessWidget {
     required this.label,
     required this.indent,
     required this.wide,
+    required this.sel,
     this.stale = false,
   });
 
@@ -842,22 +1122,38 @@ class _TagRow extends StatelessWidget {
   final int indent;
   final bool wide;
   final bool stale;
+  final _Sel sel;
 
   @override
   Widget build(BuildContext context) {
+    final marked = sel.has(tag);
+    final box = _RecBox(
+      key: ValueKey('rec|${tag.name}'),
+      state: marked,
+      onTap: sel.toggleOne(tag),
+      recording: sel.active,
+      label: _Sel.recordable(tag)
+          ? 'Grabar ${tag.shortName}'
+          : '${tag.shortName} es texto: no se puede grabar',
+    );
     final time = Text(
       _time(tag, stale: stale),
       textAlign: TextAlign.right,
       style: AppText.mono(size: wide ? 12 : 11, color: AppColors.inkMuted),
     );
+    final bg = marked
+        ? AppColors.primarySoft.withValues(alpha: 0.45)
+        : AppColors.white.withValues(alpha: 0);
     if (wide) {
       return Container(
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: AppColors.lineSoft)),
+        decoration: BoxDecoration(
+          color: bg,
+          border: const Border(top: BorderSide(color: AppColors.lineSoft)),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(6, 2, 14, 2),
         child: Row(
           children: [
+            SizedBox(width: 42, child: Align(alignment: Alignment.centerLeft, child: box)),
             Expanded(
               flex: 5,
               child: Padding(
@@ -892,12 +1188,15 @@ class _TagRow extends StatelessWidget {
       );
     }
     return Container(
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: AppColors.lineSoft)),
+      decoration: BoxDecoration(
+        color: bg,
+        border: const Border(top: BorderSide(color: AppColors.lineSoft)),
       ),
-      padding: EdgeInsets.fromLTRB(12.0 + 10 * indent, 9, 12, 9),
+      padding: EdgeInsets.fromLTRB(4.0 + 8 * indent, 5, 12, 5),
       child: Row(
         children: [
+          box,
+          const SizedBox(width: 4),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -932,7 +1231,11 @@ class _TagRow extends StatelessWidget {
 }
 
 class _MoreRow extends StatelessWidget {
-  const _MoreRow({required this.text, required this.action, required this.onTap});
+  const _MoreRow({
+    required this.text,
+    required this.action,
+    required this.onTap,
+  });
 
   final String text;
   final String action;
@@ -965,12 +1268,14 @@ class _MoreRow extends StatelessWidget {
 // Arrays de estructuras
 // ---------------------------------------------------------------------------
 
-/// Web: matriz con una fila por elemento y una columna por campo.
+/// Web: matriz con una fila por elemento y una columna por campo. La casilla
+/// de cada cabecera de columna marca ese campo en TODOS los elementos.
 class _ArrayMatrix extends StatelessWidget {
   const _ArrayMatrix({
     required this.array,
     required this.limit,
     required this.stale,
+    required this.sel,
     required this.onToggleAll,
   });
 
@@ -979,6 +1284,7 @@ class _ArrayMatrix extends StatelessWidget {
   /// null = todos los elementos.
   final int? limit;
   final bool stale;
+  final _Sel sel;
   final VoidCallback onToggleAll;
 
   @override
@@ -986,15 +1292,36 @@ class _ArrayMatrix extends StatelessWidget {
     final indexes = array.elements.keys.toList();
     final shown = limit == null ? indexes : indexes.take(limit!).toList();
     final fields = array.fields;
-    TextStyle headStyle() => AppText.overline(size: 10.5);
-    Widget cell(Widget child, {Alignment align = Alignment.centerRight}) =>
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Align(alignment: align, child: child),
-        );
+    final colState = {for (final f in fields) f: sel.stateOf(array.column(f))};
+    TextStyle headStyle([bool on = false]) => AppText.overline(
+      size: 10.5,
+      color: on ? AppColors.primaryStrong : AppColors.inkMuted,
+    );
+    // OJO: una celda `fill` no aporta alto a la fila (toma el de las demás).
+    // Si todas fueran `fill` la fila mediría 0 px y la matriz no se vería.
+    // La columna # (`fill: false`) fija el alto; las otras se estiran a él
+    // para poder pintar de celeste la columna marcada.
+    Widget cell(
+      Widget child, {
+      Alignment align = Alignment.centerRight,
+      bool marked = false,
+      bool fill = true,
+    }) => TableCell(
+      verticalAlignment: fill
+          ? TableCellVerticalAlignment.fill
+          : TableCellVerticalAlignment.middle,
+      child: Container(
+        constraints: fill ? null : const BoxConstraints(minHeight: 40),
+        color: marked
+            ? AppColors.primarySoft.withValues(alpha: 0.6)
+            : AppColors.white.withValues(alpha: 0),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        alignment: align,
+        child: child,
+      ),
+    );
 
     final table = Table(
-      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
       columnWidths: {
         0: const FixedColumnWidth(64),
         for (var i = 0; i < fields.length; i++)
@@ -1008,14 +1335,40 @@ class _ArrayMatrix extends StatelessWidget {
         TableRow(
           decoration: const BoxDecoration(color: AppColors.surface),
           children: [
-            cell(Text('#', style: headStyle()), align: Alignment.centerLeft),
+            cell(
+              Text('#', style: headStyle()),
+              align: Alignment.centerLeft,
+              fill: false,
+            ),
             for (final f in fields)
-              cell(
-                Text(
-                  f.toUpperCase(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: headStyle(),
+              TableCell(
+                verticalAlignment: TableCellVerticalAlignment.fill,
+                child: Container(
+                  color: colState[f] != false
+                      ? AppColors.primarySoft
+                      : AppColors.primarySoft.withValues(alpha: 0),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _RecBox(
+                        key: ValueKey('rec-col|${array.name}|$f'),
+                        state: colState[f],
+                        onTap: sel.toggleAll(array.column(f)),
+                        recording: sel.active,
+                        label: 'Grabar $f en todos los elementos',
+                      ),
+                      Flexible(
+                        child: Text(
+                          f.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: headStyle(colState[f] != false),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             cell(Text('ACTUALIZADO', style: headStyle())),
@@ -1030,6 +1383,7 @@ class _ArrayMatrix extends StatelessWidget {
                   style: AppText.mono(size: 12.5, color: AppColors.inkMuted),
                 ),
                 align: Alignment.centerLeft,
+                fill: false,
               ),
               for (final f in fields)
                 cell(
@@ -1042,6 +1396,9 @@ class _ArrayMatrix extends StatelessWidget {
                           ),
                         )
                       : _Value(array.elements[i]![f]!, stale: stale),
+                  marked:
+                      array.elements[i]![f] != null &&
+                      sel.has(array.elements[i]![f]!),
                 ),
               cell(
                 Text(
@@ -1065,7 +1422,7 @@ class _ArrayMatrix extends StatelessWidget {
           LayoutBuilder(
             builder: (context, c) {
               // Muchos campos: la matriz hace scroll horizontal.
-              final minW = 64.0 + 96 + fields.length * 104;
+              final minW = 64.0 + 96 + fields.length * 120;
               if (minW <= c.maxWidth) return table;
               return SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -1101,18 +1458,21 @@ class _ArrayMatrix extends StatelessWidget {
   }
 }
 
-/// Celular: una tarjeta por elemento con sus campos en 3 columnas.
+/// Celular: arriba los campos a grabar (botones), debajo una tarjeta por
+/// elemento con sus campos en 3 columnas.
 class _ArrayCards extends StatelessWidget {
   const _ArrayCards({
     required this.array,
     required this.limit,
     required this.stale,
+    required this.sel,
     required this.onToggleAll,
   });
 
   final TagArray array;
   final int? limit;
   final bool stale;
+  final _Sel sel;
   final VoidCallback onToggleAll;
 
   @override
@@ -1127,6 +1487,28 @@ class _ArrayCards extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Text(
+            sel.active
+                ? 'Campos que se graban en los ${array.length} elementos'
+                : 'Campos a grabar en los ${array.length} elementos',
+            style: AppText.sans(size: 12, color: AppColors.inkMuted),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final f in array.fields)
+                _FieldChip(
+                  key: ValueKey('rec-col|${array.name}|$f'),
+                  label: f,
+                  state: sel.stateOf(array.column(f)),
+                  recording: sel.active,
+                  onTap: sel.toggleAll(array.column(f)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           for (final i in shown) ...[
             _ElementCard(
               index: i,
@@ -1148,6 +1530,56 @@ class _ArrayCards extends StatelessWidget {
               onPressed: onToggleAll,
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Botón de campo en celular: "✓ Value" marcado, "Value" sin marcar.
+class _FieldChip extends StatelessWidget {
+  const _FieldChip({
+    super.key,
+    required this.label,
+    required this.state,
+    required this.recording,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool? state;
+  final bool recording;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = state != false;
+    final accent = recording ? AppColors.stop : AppColors.primary;
+    return Semantics(
+      button: true,
+      checked: state == true,
+      mixed: state == null,
+      label: 'Grabar $label',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: on ? accent : AppColors.white,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: on ? accent : AppColors.line),
+          ),
+          child: Text(
+            on ? (state == true ? '✓ $label' : '– $label') : label,
+            style: AppText.sans(
+              size: 12.5,
+              weight: on ? FontWeight.w600 : FontWeight.w500,
+              color: on ? Colors.white : AppColors.inkMuted,
+            ),
+          ),
+        ),
       ),
     );
   }

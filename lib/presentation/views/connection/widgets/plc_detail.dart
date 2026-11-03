@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/state/plc_controller.dart';
+import '../../../../core/state/recording_controller.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../core/utils/format.dart';
@@ -181,7 +182,11 @@ class _PlcDetailState extends State<PlcDetail> {
                   );
                   if (yes) {
                     await _run(
-                      () => ctrl.removePlc(p.id),
+                      () async {
+                        final rec = RecordingScope.read(context);
+                        await ctrl.removePlc(p.id);
+                        rec.forgetPlc(p.id); // ya no se graba
+                      },
                       ok: 'PLC quitado',
                       okDescription: p.displayName,
                     );

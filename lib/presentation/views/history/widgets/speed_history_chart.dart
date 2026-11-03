@@ -1,5 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
@@ -10,10 +12,15 @@ import '../../../widgets/app_card.dart';
 import '../../../widgets/app_toast.dart';
 import '../logic/history_logic.dart';
 
-const _tools = ['Zoom', 'Cursor de valor', 'Ver tabla', 'Descargar imagen'];
+/// Herramientas que todavía son solo de muestra.
+const _tools = ['Cursor de valor', 'Ver tabla', 'Descargar imagen'];
 
-/// "Velocidad de salida (m/min) · promedio por hora" (7 días).
-class SpeedHistoryChart extends StatelessWidget {
+/// Zoom máximo: 168 h / 24 = unas 7 horas en pantalla.
+const _maxScale = 24.0;
+
+/// "Velocidad de salida (m/min) · promedio por hora" (7 días), con zoom
+/// horizontal (rueda, pellizco o botones) y paneo (arrastrar o flechas).
+class SpeedHistoryChart extends StatefulWidget {
   const SpeedHistoryChart({
     super.key,
     required this.series,
@@ -24,8 +31,80 @@ class SpeedHistoryChart extends StatelessWidget {
   final bool loading;
 
   @override
+  State<SpeedHistoryChart> createState() => _SpeedHistoryChartState();
+}
+
+class _SpeedHistoryChartState extends State<SpeedHistoryChart> {
+  final _zoom = TransformationController();
+
+  /// Ancho del área del gráfico (para acercar alrededor del centro).
+  double _width = 1;
+
+  List<LoadedSeries> get series => widget.series;
+  bool get loading => widget.loading;
+
+  @override
+  void initState() {
+    super.initState();
+    // Las etiquetas del eje X cambian según el zoom.
+    _zoom.addListener(_onZoom);
+  }
+
+  @override
+  void dispose() {
+    _zoom.removeListener(_onZoom);
+    _zoom.dispose();
+    super.dispose();
+  }
+
+  /// Rueda, pellizco o arrastre: actualiza etiquetas, "×N" y botones.
+  void _onZoom() {
+    if (mounted) setState(() {});
+  }
+
+  double get _scale => _zoom.value.storage[0];
+  double get _dx => _zoom.value.storage[12];
+
+  /// Aplica escala [scale] y desplazamiento [dx] (solo eje X), sin salir
+  /// de los bordes del gráfico.
+  void _set(double scale, double dx) {
+    final s = scale.clamp(1.0, _maxScale);
+    final x = dx.clamp(_width - _width * s, 0.0);
+    _zoom.value = Matrix4.identity()
+      ..setEntry(0, 0, s)
+      ..setEntry(0, 3, x);
+    setState(() {});
+  }
+
+  /// Acerca (>1) o aleja (<1) manteniendo el centro de lo que se ve.
+  void _zoomBy(double factor) {
+    final s = _scale;
+    final ns = (s * factor).clamp(1.0, _maxScale);
+    final center = (_width / 2 - _dx) / s;
+    _set(ns, _width / 2 - center * ns);
+  }
+
+  /// Mueve un cuarto de pantalla a la izquierda (-1) o derecha (+1).
+  void _panBy(int dir) => _set(_scale, _dx - dir * _width / 4);
+
+  void _reset() => _set(1, 0);
+
+  /// Paso de las etiquetas del eje X (en horas) según el zoom.
+  static double _interval(double scale) => scale >= 12
+      ? 2
+      : scale >= 6
+      ? 4
+      : scale >= 3
+      ? 6
+      : scale >= 1.8
+      ? 12
+      : 24;
+
+  @override
   Widget build(BuildContext context) {
     final data = buildHourlySeries(series);
+    final interval = _interval(_scale);
+    final zoomed = _scale > 1.01;
     final stops = activeStops(series);
     const none = AxisTitles(sideTitles: SideTitles(showTitles: false));
 
@@ -72,13 +151,46 @@ class SpeedHistoryChart extends StatelessWidget {
           const SizedBox(height: 16),
           SizedBox(
             height: context.isSm ? 300 : 260,
-            child: Stack(
+            child: LayoutBuilder(
+              builder: (context, c) {
+                // Ancho del área de trazado (sin las etiquetas del eje Y).
+                _width = (c.maxWidth - 36).clamp(1.0, double.infinity);
+                return Stack(
               children: [
-                AnimatedOpacity(
+                // La rueda del mouse sobre el gráfico es para el zoom: se
+                // "reclama" el evento para que la página no haga scroll a la
+                // vez (fl_chart hace el zoom; esto solo frena el scroll).
+                Listener(
+                  onPointerSignal: (e) {
+                    if (series.isEmpty) return;
+                    if (e is PointerScrollEvent) {
+                      GestureBinding.instance.pointerSignalResolver.register(
+                        e,
+                        (_) {},
+                      );
+                    }
+                  },
+                  child: MouseRegion(
+                    // Con zoom se puede arrastrar: manito.
+                    cursor: zoomed
+                        ? SystemMouseCursors.grab
+                        : MouseCursor.defer,
+                    child: AnimatedOpacity(
                   duration: const Duration(milliseconds: 200),
                   opacity: loading ? 0.4 : 1,
                   child: LineChart(
                     duration: Duration.zero,
+                    // Zoom solo en el tiempo (eje X): rueda del mouse,
+                    // pellizco o botones; con zoom, arrastrar mueve.
+                    transformationConfig: FlTransformationConfig(
+                      scaleAxis: FlScaleAxis.horizontal,
+                      minScale: 1,
+                      maxScale: _maxScale,
+                      panEnabled: true,
+                      scaleEnabled: series.isNotEmpty,
+                      trackpadScrollCausesScale: true,
+                      transformationController: _zoom,
+                    ),
                     LineChartData(
                       minX: 0,
                       maxX: 168,
@@ -100,7 +212,7 @@ class SpeedHistoryChart extends StatelessWidget {
                         bottomTitles: AxisTitles(
                           sideTitles: SideTitles(
                             showTitles: true,
-                            interval: 24,
+                            interval: interval,
                             reservedSize: 24,
                             getTitlesWidget: (v, meta) => SideTitleWidget(
                               meta: meta,
@@ -109,10 +221,12 @@ class SpeedHistoryChart extends StatelessWidget {
                                 meta,
                               ),
                               child: Text(
-                                historyDayLabels[(v / 24).round().clamp(
-                                  0,
-                                  historyDayLabels.length - 1,
-                                )],
+                                interval >= 24
+                                    ? historyDayLabels[(v / 24).round().clamp(
+                                        0,
+                                        historyDayLabels.length - 1,
+                                      )]
+                                    : _hourLabel(v),
                                 style: ChartTheme.tick,
                               ),
                             ),
@@ -189,6 +303,8 @@ class SpeedHistoryChart extends StatelessWidget {
                     ),
                   ),
                 ),
+                  ),
+                ),
                 if (series.isEmpty)
                   Center(
                     child: Text(
@@ -197,6 +313,8 @@ class SpeedHistoryChart extends StatelessWidget {
                     ),
                   ),
               ],
+            );
+              },
             ),
           ),
           const SizedBox(height: 12),
@@ -209,6 +327,64 @@ class SpeedHistoryChart extends StatelessWidget {
                 'Herramientas:',
                 style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
               ),
+              AppButton(
+                key: const ValueKey('chart-zoom-in'),
+                label: 'Acercar',
+                icon: const Icon(LucideIcons.zoomIn, size: 14),
+                size: AppButtonSize.sm,
+                variant: AppButtonVariant.outline,
+                onPressed: series.isEmpty || _scale >= _maxScale
+                    ? null
+                    : () => _zoomBy(2),
+              ),
+              AppButton(
+                key: const ValueKey('chart-zoom-out'),
+                label: 'Alejar',
+                icon: const Icon(LucideIcons.zoomOut, size: 14),
+                size: AppButtonSize.sm,
+                variant: AppButtonVariant.outline,
+                onPressed: zoomed ? () => _zoomBy(0.5) : null,
+              ),
+              Tooltip(
+                message: 'Mover a la izquierda',
+                child: AppButton(
+                key: const ValueKey('chart-pan-left'),
+                label: '',
+                icon: const Icon(LucideIcons.chevronLeft, size: 16),
+                size: AppButtonSize.sm,
+                variant: AppButtonVariant.outline,
+                onPressed: zoomed && _dx < -0.5 ? () => _panBy(-1) : null,
+              ),
+              ),
+              Tooltip(
+                message: 'Mover a la derecha',
+                child: AppButton(
+                key: const ValueKey('chart-pan-right'),
+                label: '',
+                icon: const Icon(LucideIcons.chevronRight, size: 16),
+                size: AppButtonSize.sm,
+                variant: AppButtonVariant.outline,
+                onPressed:
+                    zoomed && _dx > _width - _width * _scale + 0.5
+                    ? () => _panBy(1)
+                    : null,
+              ),
+              ),
+              AppButton(
+                key: const ValueKey('chart-reset'),
+                label: 'Restablecer',
+                icon: const Icon(LucideIcons.rotateCcw, size: 14),
+                size: AppButtonSize.sm,
+                variant: AppButtonVariant.outline,
+                onPressed: zoomed ? _reset : null,
+              ),
+              Text(
+                zoomed
+                    ? '×${_scale.toStringAsFixed(1)} · arrastre para moverse'
+                    : 'Rueda del mouse o pellizco para acercar',
+                style: AppText.sans(size: 12, color: AppColors.inkFaint),
+              ),
+              const SizedBox(width: 8),
               for (final t in _tools)
                 AppButton(
                   label: t,
