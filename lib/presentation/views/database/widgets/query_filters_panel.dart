@@ -6,6 +6,7 @@ import '../../../widgets/app_button.dart';
 import '../../../widgets/app_card.dart';
 import '../../../widgets/app_toast.dart';
 import '../../../widgets/date_time_field.dart';
+import '../../../widgets/search_select_field.dart';
 import '../../../widgets/select_field.dart';
 import '../logic/database_controller.dart';
 
@@ -98,8 +99,12 @@ class QueryFiltersPanel extends StatelessWidget {
             onChanged: ctrl.setMachine,
           ),
           gap(),
-          SelectField<String>(
+          // Con cientos de variables: ventana con buscador en vez de una
+          // lista que ocupa toda la pantalla.
+          SearchSelectField<String>(
             label: 'Variable',
+            title: 'Elegir variable',
+            searchHint: 'Buscar variable (p. ej. Real32.1)…',
             value: variable,
             options: {'': 'Todas las variables', for (final v in vars) v: v},
             onChanged: (v) => ctrl.updateDraft((d) => d.variable = v),

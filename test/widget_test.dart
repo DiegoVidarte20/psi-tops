@@ -695,6 +695,68 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('tocar un tag filtra por su máquina y variable', (
+      tester,
+    ) async {
+      final server = await openDb(tester, const Size(1440, 900));
+      await tester.tap(find.text('Tag del PLC'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('DB_OPCUA_Test.Data.Real32.1.Value').first);
+      await tester.pumpAndSettle();
+      final q = lastQuery(server);
+      expect(q['maquina'], 'PLC_1');
+      expect(q['variable'], 'Data.Real32.1.Value');
+      expect(find.textContaining('30 registros filtrados'), findsOneWidget);
+      expect(
+        find.text('Filtrado por DB_OPCUA_Test.Data.Real32.1.Value'),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+    });
+
+    testWidgets('los filtros se conservan al ir a otra sección y volver', (
+      tester,
+    ) async {
+      await openDb(tester, const Size(1440, 900));
+      await tester.tap(find.text('Todas las variables').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Data.Real32.1.Value').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aplicar filtros'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('30 registros filtrados'), findsOneWidget);
+
+      final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+      nav.pushReplacementNamed('/historico');
+      await tester.pumpAndSettle();
+      nav.pushReplacementNamed('/base-datos');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('30 registros filtrados'), findsOneWidget);
+      expect(find.text('Data.Real32.1.Value'), findsWidgets); // en el filtro
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+    });
+
+    testWidgets('variable: ventana con buscador en vez de lista larga', (
+      tester,
+    ) async {
+      await openDb(tester, const Size(1440, 900));
+      await tester.tap(find.text('Todas las variables').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Elegir variable'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('search-select-q')),
+        'real32.1',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Data.Real32.0.Value'), findsNothing);
+      expect(find.text('1 de 2'), findsOneWidget);
+      await tester.tap(find.text('Data.Real32.1.Value').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Elegir variable'), findsNothing);
+      expect(find.text('Data.Real32.1.Value'), findsWidgets); // campo + tabla
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('búsqueda sin resultados muestra aviso', (tester) async {
       await openDb(tester, const Size(1440, 900));
       await tester.enterText(find.byType(TextField), 'zzz-no-existe');
@@ -721,9 +783,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Crear turno'), findsOneWidget);
       expect(find.text('Reporte'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('variables por máquina: datos de Plc_VR y abrir lecturas', (
+      tester,
+    ) async {
+      final server = await openDb(tester, const Size(1440, 900));
       await tester.tap(find.text('Variables por máquina'));
       await tester.pumpAndSettle();
-      expect(find.text('DB_DATA.VEL_SALIDA'), findsOneWidget);
+      expect(find.text('Variables guardadas por máquina'), findsOneWidget);
+      expect(find.text('Data.Real32.0.Value'), findsOneWidget);
+      expect(find.text('DB_OPCUA_Test.Data.Real32.1.Value'), findsOneWidget);
+      expect(find.text('Float'), findsWidgets);
+      expect(find.text('30'), findsWidgets); // lecturas de cada variable
+      expect(find.text('DB_DATA.VEL_SALIDA'), findsNothing); // ya no en duro
+
+      // La flecha abre Base de datos filtrada por esa variable.
+      await tester.tap(
+        find.byKey(const ValueKey('vars-open|Data.Real32.1.Value')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Tabla de registros'), findsOneWidget);
+      expect(lastQuery(server)['variable'], 'Data.Real32.1.Value');
+      expect(find.textContaining('30 registros filtrados'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

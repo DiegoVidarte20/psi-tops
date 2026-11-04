@@ -97,6 +97,13 @@ class RecordingController extends ChangeNotifier {
   /// Estado de la base de datos (null = todavía no se sabe).
   DbStatus? db;
 
+  /// Hora de la última fila guardada en Plc_VR por el historizador
+  /// (`ultimo_insert`), aunque no se esté grabando ahora.
+  DateTime? lastInsert;
+
+  /// Total de lecturas en Plc_VR (`GET /plc-vr/resumen`); null = no se sabe.
+  int? totalReadings;
+
   /// Esperando una respuesta de iniciar / pausar / detener.
   bool busy = false;
 
@@ -335,8 +342,18 @@ class RecordingController extends ChangeNotifier {
       final d = isActive ? db : await a.dbStatus();
       if (gen != _gen || busy || _disposed) return;
       db = d;
+      lastInsert = h.lastInsert ?? lastInsert;
       await _apply(a, h);
       error = h.error;
+      // Para el sidebar: total de lecturas guardadas (si la base responde).
+      if (d?.connected ?? false) {
+        try {
+          final n = (await a.readingsSummary())['lecturas'];
+          if (n is num) totalReadings = n.toInt();
+        } on ApiException {
+          // No es crítico: se reintenta en el siguiente sondeo.
+        }
+      }
     } on ApiException catch (e) {
       if (gen == _gen) error = e.message;
     } finally {

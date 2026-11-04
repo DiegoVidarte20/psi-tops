@@ -7,6 +7,7 @@ import '../../layout/app_shell.dart';
 import '../../widgets/app_card.dart';
 import 'logic/database_controller.dart';
 import 'widgets/config_tables.dart';
+import 'widgets/machine_variables_tab.dart';
 import 'widgets/export_panel.dart';
 import 'widgets/query_filters_panel.dart';
 import 'widgets/records_table.dart';
@@ -37,15 +38,28 @@ class _DatabaseBody extends StatefulWidget {
 }
 
 class _DatabaseBodyState extends State<_DatabaseBody> {
-  // Consulta a Plc_VR con la misma API que usa la conexión de PLC.
-  late final _ctrl = DatabaseController(api: PlcScope.read(context).api);
-  _Tab _tab = _Tab.base;
+  // Se conserva al ir a otra sección y volver: filtros, página, orden,
+  // columnas, búsqueda y pestaña. Al volver se refrescan los datos con los
+  // mismos filtros. Se rehace solo si cambia la API (otra sesión / tests).
+  static DatabaseController? _kept;
+  static _Tab _keptTab = _Tab.base;
 
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
+  late final DatabaseController _ctrl = _obtain();
+
+  DatabaseController _obtain() {
+    final api = PlcScope.read(context).api;
+    final k = _kept;
+    if (k != null && identical(k.api, api)) {
+      k.reload();
+      return k;
+    }
+    k?.dispose();
+    _keptTab = _Tab.base;
+    return _kept = DatabaseController(api: api);
   }
+
+  _Tab get _tab => _keptTab;
+  set _tab(_Tab t) => _keptTab = t;
 
   @override
   Widget build(BuildContext context) {
@@ -95,14 +109,22 @@ class _DatabaseBodyState extends State<_DatabaseBody> {
             listenable: _ctrl,
             builder: (context, _) => _BaseTab(ctrl: _ctrl),
           )
+        else if (_tab == _Tab.variables)
+          // Variables guardadas en Plc_VR; la flecha abre sus lecturas.
+          MachineVariablesTab(
+            onOpen: (machine, variable) {
+              _ctrl.updateDraft((d) {
+                d.machine = machine;
+                d.variable = variable;
+              });
+              _ctrl.applyFilters();
+              setState(() => _tab = _Tab.base);
+            },
+          )
         else
           ConfigTables(
             key: ValueKey(_tab),
-            tab: switch (_tab) {
-              _Tab.variables => ConfigTab.variables,
-              _Tab.turnos => ConfigTab.turnos,
-              _ => ConfigTab.usuarios,
-            },
+            tab: _tab == _Tab.turnos ? ConfigTab.turnos : ConfigTab.usuarios,
           ),
       ],
     );

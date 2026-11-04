@@ -7,6 +7,7 @@ import '../../../../core/utils/format.dart';
 import '../../../../data/models/plc_api_models.dart';
 import '../../../widgets/app_button.dart';
 import '../../../widgets/app_card.dart';
+import '../../../widgets/app_toast.dart';
 import '../../../widgets/app_data_table.dart';
 import '../../../widgets/pagination_bar.dart';
 import '../../../widgets/select_field.dart';
@@ -80,9 +81,34 @@ class _RecordsTableState extends State<RecordsTable> {
           text,
         );
       case 'tag_plc':
-        return t(r.tagPlc ?? '—', mono.copyWith(color: AppColors.inkMuted));
+        if (r.tagPlc == null) {
+          return t('—', mono.copyWith(color: AppColors.inkMuted));
+        }
+        return _TagLink(
+          tag: r.tagPlc!,
+          onTap: widget.ctrl.loading ? null : () => _filterByTag(r),
+        );
     }
     return const SizedBox.shrink();
+  }
+
+  /// Tocar un tag: filtra por su máquina + variable.
+  Future<void> _filterByTag(PlcVrRecord r) async {
+    final n = await widget.ctrl.filterByRecord(r);
+    if (!mounted) return;
+    if (widget.ctrl.error != null) {
+      AppToast.error(
+        context,
+        'No se pudo consultar',
+        description: widget.ctrl.error,
+      );
+    } else {
+      AppToast.success(
+        context,
+        'Filtrado por ${r.tagPlc}',
+        description: '${formatNumber(n)} registros · ${r.machine} · ${r.variable}',
+      );
+    }
   }
 
   static String _two(int v) => v.toString().padLeft(2, '0');
@@ -174,10 +200,11 @@ class _RecordsTableState extends State<RecordsTable> {
                   runSpacing: 8,
                   children: [
                     SizedBox(
-                      width: context.isSm ? 240 : double.infinity,
+                      width: context.isSm ? 300 : double.infinity,
                       child: TextInputField(
                         controller: _search,
-                        hint: 'Buscar en esta página…',
+                        // Busca solo en las filas cargadas (la página).
+                        hint: 'Buscar en estas ${ctrl.rows.length} filas…',
                         prefixIcon: LucideIcons.search,
                         height: 36,
                         fontSize: 13,
@@ -329,4 +356,53 @@ class _SortHeader extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Tag del PLC como link: al tocarlo filtra la tabla por ese tag.
+class _TagLink extends StatefulWidget {
+  const _TagLink({required this.tag, required this.onTap});
+
+  final String tag;
+  final VoidCallback? onTap;
+
+  @override
+  State<_TagLink> createState() => _TagLinkState();
+}
+
+class _TagLinkState extends State<_TagLink> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return Tooltip(
+      message: 'Filtrar por este tag',
+      child: Semantics(
+        button: true,
+        label: 'Filtrar por ${widget.tag}',
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Text(
+              widget.tag,
+              softWrap: false,
+              style: AppText.mono(
+                size: 12.5,
+                color: AppColors.primary,
+              ).copyWith(
+                decoration: _hover && enabled
+                    ? TextDecoration.underline
+                    : TextDecoration.none,
+                decorationColor: AppColors.primary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

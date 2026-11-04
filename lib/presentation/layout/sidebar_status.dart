@@ -8,6 +8,17 @@ import '../routes/app_routes.dart';
 
 enum _Tone { ok, alert, plain }
 
+/// "hace 3 s", "hace 5 min", "hace 2 h", "03/11 14:56" o "—" (nunca).
+String _ago(DateTime? t) {
+  if (t == null) return '—';
+  final d = DateTime.now().difference(t);
+  if (d.inSeconds < 60) return 'hace ${d.inSeconds < 0 ? 0 : d.inSeconds} s';
+  if (d.inMinutes < 60) return 'hace ${d.inMinutes} min';
+  if (d.inHours < 24) return 'hace ${d.inHours} h';
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(t.day)}/${two(t.month)} ${two(t.hour)}:${two(t.minute)}';
+}
+
 class _Row {
   final String label;
   final String value;
@@ -16,7 +27,10 @@ class _Row {
 }
 
 /// Bloque de estado al pie del sidebar (cambia según la sección).
-/// Los PLC vienen de la API; el resto sigue en duro por ahora.
+/// Todo viene de la API: PLC (`/plcs` + WebSocket), base de datos
+/// (`/db/conexion`), último registro (`ultimo_insert` de `/historico`) y
+/// total de lecturas (`/plc-vr/resumen`), vía PlcController y
+/// RecordingController.
 class SidebarStatus extends StatelessWidget {
   const SidebarStatus({super.key, required this.currentRoute});
 
@@ -32,16 +46,27 @@ class SidebarStatus extends StatelessWidget {
       connected > 0 ? _Tone.ok : _Tone.plain,
     );
 
+    final rec = RecordingScope.of(context);
+    final db = rec.db;
+    final dbRow = _Row(
+      'Base de datos',
+      db == null ? '…' : (db.connected ? 'En línea' : 'Sin conexión'),
+      db == null ? _Tone.plain : (db.connected ? _Tone.ok : _Tone.alert),
+    );
+    final lastRow = _Row('Último registro', _ago(rec.lastInsert));
+
     final List<_Row> rows;
     if (currentRoute.startsWith(AppRoutes.database)) {
-      rows = const [
-        _Row('Base de datos', 'En línea', _Tone.ok),
-        _Row('Registros', '48,2 M'),
-        _Row('Retención', '5 años'),
+      rows = [
+        dbRow,
+        _Row(
+          'Registros',
+          rec.totalReadings == null ? '—' : formatNumber(rec.totalReadings!),
+        ),
+        lastRow,
       ];
     } else if (currentRoute.startsWith(AppRoutes.connection)) {
       final online = plc.socketConnected;
-      final rec = RecordingScope.of(context);
       rows = [
         plcRow,
         _Row(
@@ -60,11 +85,7 @@ class SidebarStatus extends StatelessWidget {
           _Row('Tags en vivo', formatNumber(plc.totalTags)),
       ];
     } else {
-      rows = [
-        plcRow,
-        const _Row('Base de datos', 'En línea', _Tone.ok),
-        const _Row('Último registro', 'hace 1 s'),
-      ];
+      rows = [plcRow, dbRow, lastRow];
     }
 
     return Container(

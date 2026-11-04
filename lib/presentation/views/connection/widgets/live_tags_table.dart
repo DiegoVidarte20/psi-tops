@@ -1326,7 +1326,8 @@ class _ArrayMatrix extends StatelessWidget {
         0: const FixedColumnWidth(64),
         for (var i = 0; i < fields.length; i++)
           i + 1: const FlexColumnWidth(),
-        fields.length + 1: const FixedColumnWidth(96),
+        // Ancho para "ACTUALIZADO" en una línea (con 96 se partía).
+        fields.length + 1: const FixedColumnWidth(116),
       },
       border: const TableBorder(
         horizontalInside: BorderSide(color: AppColors.lineSoft),
@@ -1371,7 +1372,15 @@ class _ArrayMatrix extends StatelessWidget {
                   ),
                 ),
               ),
-            cell(Text('ACTUALIZADO', style: headStyle())),
+            cell(
+              Text(
+                'ACTUALIZADO',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.fade,
+                style: headStyle(),
+              ),
+            ),
           ],
         ),
         for (final i in shown)

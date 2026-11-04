@@ -328,9 +328,31 @@ class FakePlcServer {
             for (final r in readings)
               if ((m == null || r['maquina'] == m) &&
                   seen.add('${r['maquina']}|${r['variable']}'))
-                {'maquina': r['maquina'], 'variable': r['variable']},
+                {
+                  'maquina': r['maquina'],
+                  'variable': r['variable'],
+                  'unidad': null,
+                  'lecturas': readings
+                      .where(
+                        (x) =>
+                            x['maquina'] == r['maquina'] &&
+                            x['variable'] == r['variable'],
+                      )
+                      .length,
+                  'primera': r['fecha_hora'],
+                  'ultima': r['fecha_hora'],
+                },
           ],
         });
+      case ('GET', '/plc-vr/ultimos'):
+        final m = req.url.queryParameters['maquina'];
+        final last = <String, Map<String, dynamic>>{};
+        for (final r in readings) {
+          if (m == null || r['maquina'] == m) {
+            last['${r['maquina']}|${r['variable']}'] = r;
+          }
+        }
+        return _json({'items': last.values.toList()});
       case ('GET', '/plc-vr/resumen'):
         return _json({
           'lecturas': readings.length,

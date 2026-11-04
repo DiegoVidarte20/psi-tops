@@ -1120,3 +1120,33 @@ class PlcVrPage {
     );
   }
 }
+
+/// Una variable guardada de una máquina (`GET /plc-vr/variables`).
+class VariableStat {
+  const VariableStat({
+    required this.machine,
+    required this.variable,
+    this.unit,
+    this.readings = 0,
+    this.first,
+    this.last,
+  });
+
+  final String machine;
+  final String variable;
+  final String? unit;
+
+  /// Filas de Plc_VR de esta máquina·variable.
+  final int readings;
+  final DateTime? first;
+  final DateTime? last;
+
+  factory VariableStat.fromJson(Map json) => VariableStat(
+    machine: _str(json, const ['maquina']) ?? '',
+    variable: _str(json, const ['variable']) ?? '',
+    unit: _str(json, const ['unidad']),
+    readings: _int(json, const ['lecturas']) ?? 0,
+    first: _date(json, const ['primera']),
+    last: _date(json, const ['ultima']),
+  );
+}

@@ -167,6 +167,15 @@ class DatabaseController extends ChangeNotifier {
     return total;
   }
 
+  /// Filtra por el tag de una fila: pone su máquina y variable (ese par
+  /// identifica el tag) y consulta. Fechas, turno y estado se mantienen.
+  Future<int> filterByRecord(PlcVrRecord r) async {
+    draft
+      ..machine = r.machine
+      ..variable = r.variable;
+    return applyFilters();
+  }
+
   void clearFilters() {
     draft = DbFilters.initial(_now());
     notifyListeners();
@@ -288,14 +297,34 @@ class DatabaseController extends ChangeNotifier {
   List<PlcVrRecord> get pageRows {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return rows;
-    return rows
-        .where(
-          (r) =>
-              '${r.machine} ${r.variable} ${r.value ?? ''} ${r.state ?? ''} ${r.tagPlc ?? ''}'
-                  .toLowerCase()
-                  .contains(q),
-        )
-        .toList();
+    return rows.where((r) => _searchText(r).contains(q)).toList();
+  }
+
+  /// Todo lo que se ve en la fila, como texto, para el buscador:
+  /// ID, fecha/hora, máquina, variable, valor, unidad, estado, tag,
+  /// turno y usuario.
+  String _searchText(PlcVrRecord r) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final t = r.time;
+    final fecha = t == null
+        ? ''
+        : '${two(t.day)}/${two(t.month)}/${t.year} '
+              '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+    final s = shift(r.shiftId);
+    final v = r.value;
+    return [
+      '${r.id}',
+      fecha,
+      r.machine,
+      r.variable,
+      // "22.5" o "22,5" (la tabla lo muestra con coma)
+      if (v != null) ...['$v', '$v'.replaceAll('.', ',')],
+      r.unit ?? '',
+      r.state ?? '',
+      r.tagPlc ?? '',
+      s?.label ?? '',
+      s?.user ?? '',
+    ].join(' ').toLowerCase();
   }
 
   /// "1 – 25" de la página actual (o "0" si no hay filas).

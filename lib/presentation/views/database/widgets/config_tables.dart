@@ -2,15 +2,13 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../data/mock/database_data.dart';
-import '../../../../data/mock/variables_data.dart';
 import '../../../widgets/app_card.dart';
 import '../../../widgets/app_data_table.dart';
-import '../../../widgets/select_field.dart';
 import 'shifts_tab.dart';
 
-enum ConfigTab { variables, turnos, usuarios }
+enum ConfigTab { turnos, usuarios }
 
-/// Pestañas "Variables por máquina", "Turnos" y "Usuarios".
+/// Pestañas "Turnos" y "Usuarios" (Variables por máquina: MachineVariablesTab).
 class ConfigTables extends StatefulWidget {
   const ConfigTables({super.key, required this.tab});
 
@@ -21,15 +19,12 @@ class ConfigTables extends StatefulWidget {
 }
 
 class _ConfigTablesState extends State<ConfigTables> {
-  String _type = 'integrado';
-
   @override
   Widget build(BuildContext context) {
     final title = AppText.sans(size: 14, weight: FontWeight.w700);
     final cell = AppText.sans(size: 13);
     final bold = cell.copyWith(fontWeight: FontWeight.w600);
     final muted = cell.copyWith(color: AppColors.inkMuted);
-    final mono = AppText.mono(size: 13);
     final monoSm = AppText.mono(size: 12);
 
     Widget t(String s, TextStyle st) => Text(s, softWrap: false, style: st);
@@ -46,51 +41,6 @@ class _ConfigTablesState extends State<ConfigTables> {
     );
 
     switch (widget.tab) {
-      case ConfigTab.variables:
-        final vars = _type == 'integrado'
-            ? integradoVariables
-            : rompedoraVariables;
-        return section(
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              Text('Variables por tipo de máquina', style: title),
-              SizedBox(
-                width: 160,
-                child: SelectField<String>(
-                  compact: true,
-                  value: _type,
-                  options: const {
-                    'integrado': 'Integrado',
-                    'rompedora': 'Rompedora',
-                  },
-                  onChanged: (v) => setState(() => _type = v),
-                ),
-              ),
-            ],
-          ),
-          AppDataTable(
-            minWidth: 640,
-            columns: const [
-              AppTableColumn('Variable'),
-              AppTableColumn('Tag PLC', flex: true),
-              AppTableColumn('Tipo'),
-              AppTableColumn('Registro'),
-            ],
-            rows: [
-              for (final v in vars)
-                AppTableRow([
-                  t(v.name, bold),
-                  t(v.tag, monoSm.copyWith(color: AppColors.inkMuted)),
-                  t(v.type, monoSm),
-                  t(v.sampling, muted),
-                ]),
-            ],
-          ),
-        );
       case ConfigTab.turnos:
         // Turnos reales de la API (crear / editar / eliminar).
         return const ShiftsTab();

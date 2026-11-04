@@ -37,14 +37,31 @@ class _SectionNavState extends State<SectionNav> {
     super.dispose();
   }
 
+  /// Ancho con el que se centró por última vez.
+  double _lastWidth = -1;
+
+  @override
+  void didUpdateWidget(SectionNav old) {
+    super.didUpdateWidget(old);
+    if (old.currentRoute != widget.currentRoute) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _centerActive());
+    }
+  }
+
   /// Centra la pestaña activa (solo scroll horizontal: no mueve la página).
   void _centerActive() {
     if (!mounted || !_scroll.hasClients) return;
-    final max = _scroll.position.maxScrollExtent;
-    if (max <= 0) return;
     final tab = _activeKey.currentContext?.findRenderObject() as RenderBox?;
     final view = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
-    if (tab == null || view == null) return;
+    if (tab == null || view == null || !tab.hasSize || !view.hasSize) return;
+    // Al abrir la app en Android el primer cuadro puede medir 0 de ancho:
+    // centrar con eso deja la barra corrida. Se espera al ancho real.
+    if (view.size.width < tab.size.width) return;
+    final max = _scroll.position.maxScrollExtent;
+    if (max <= 0) {
+      if (_scroll.offset != 0) _scroll.jumpTo(0);
+      return;
+    }
     final x = tab.localToGlobal(Offset.zero, ancestor: view).dx;
     final target = _scroll.offset + x - (view.size.width - tab.size.width) / 2;
     _scroll.jumpTo(target.clamp(0.0, max));
@@ -63,7 +80,17 @@ class _SectionNavState extends State<SectionNav> {
             border: Border.all(color: AppColors.line),
             borderRadius: BorderRadius.circular(8),
           ),
-          child: ClipRRect(
+          child: LayoutBuilder(
+            builder: (context, c) {
+              // Si cambia el ancho (arranque, girar el celular, ventana),
+              // se vuelve a centrar la pestaña activa.
+              if (c.maxWidth != _lastWidth) {
+                _lastWidth = c.maxWidth;
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => _centerActive(),
+                );
+              }
+              return ClipRRect(
             borderRadius: BorderRadius.circular(8),
             key: _viewportKey,
             child: SingleChildScrollView(
@@ -84,6 +111,8 @@ class _SectionNavState extends State<SectionNav> {
                 ],
               ),
             ),
+          );
+            },
           ),
         ),
       ],

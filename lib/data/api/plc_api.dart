@@ -392,6 +392,39 @@ class PlcApi {
     ];
   }
 
+  /// `GET /plc-vr/variables` con lecturas, primera y última de cada una.
+  Future<List<VariableStat>> variableStats({String? machine}) async {
+    final items = _asMap(
+      await _send(
+        'GET',
+        ['plc-vr', 'variables'],
+        query: {'maquina': ?machine},
+      ),
+    )['items'];
+    return [
+      if (items is List)
+        for (final v in items)
+          if (v is Map) VariableStat.fromJson(v),
+    ];
+  }
+
+  /// `GET /plc-vr/ultimos`: el último valor guardado de cada
+  /// máquina·variable (con su tag_plc y tipo).
+  Future<List<PlcVrRecord>> latestReadings({String? machine}) async {
+    final items = _asMap(
+      await _send(
+        'GET',
+        ['plc-vr', 'ultimos'],
+        query: {'maquina': ?machine},
+      ),
+    )['items'];
+    return [
+      if (items is List)
+        for (final r in items)
+          if (r is Map) PlcVrRecord.fromJson(r),
+    ];
+  }
+
   /// `GET /plc-vr/resumen`: lecturas, máquinas, variables, primera, última.
   Future<Map<String, dynamic>> readingsSummary() async =>
       _asMap(await _send('GET', ['plc-vr', 'resumen']));
