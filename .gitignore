@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Paquetes para subir al servidor (empaquetar_web.bat)
+/dist/
+/deploy/api_base.txt

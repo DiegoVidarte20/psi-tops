@@ -1,0 +1,20 @@
+# PSI Tops · web (Flutter) — se levanta en el servidor con:
+#     docker compose up -d
+# y queda en  http://IP-DEL-SERVIDOR:8090
+services:
+  psitop_web:
+    image: nginx:stable-alpine
+    container_name: psi_top_web
+    restart: unless-stopped
+    ports:
+      # PUERTO_DEL_SERVIDOR:80. Cambia el de la izquierda si el 8090 está ocupado.
+      # (No uses 8080 en un QNAP: es el de su panel de administración.)
+      - "8090:80"
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

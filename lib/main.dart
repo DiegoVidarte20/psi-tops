@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'core/state/plc_controller.dart';
 import 'core/state/recording_controller.dart';
 import 'core/theme/app_theme.dart';
@@ -9,6 +10,9 @@ import 'presentation/routes/app_routes.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Carga la librería de íconos al arranque: en debug web (DDC) cargarla
+  // desde dentro del árbol de widgets desborda la pila (Stack Overflow).
+  LucideIcons.menu.codePoint;
   await initializeDateFormatting('es', null); // inicializa locale español
   runApp(const MyApp());
 }

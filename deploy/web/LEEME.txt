@@ -1,0 +1,46 @@
+PSI Tops · web — cómo subirla y levantarla en el servidor
+=========================================================
+
+Contenido de este paquete (psi_tops_web.tgz):
+  web/                 la aplicación compilada (archivos estáticos)
+  nginx.conf           configuración del servidor web
+  docker-compose.yml   levanta nginx en el puerto 8090
+  API_BASE.txt         URL del backend con la que se compiló esta web
+
+1) En la PC (Windows), desde la carpeta del proyecto
+----------------------------------------------------
+  empaquetar_web.bat http://IP-DEL-SERVIDOR:8000
+  scp dist\psi_tops_web.tgz USUARIO@IP-DEL-SERVIDOR:/RUTA/EN/EL/SERVIDOR/
+
+  La URL es la del backend (API), no la de la web. Queda guardada, así que
+  las siguientes veces basta con:  empaquetar_web.bat
+
+2) En el servidor (SSH)
+-----------------------
+  cd /RUTA/EN/EL/SERVIDOR
+  tar -xzf psi_tops_web.tgz
+  cd psi_tops_web
+  docker compose up -d          (o: docker-compose up -d)
+
+  Abrir en el navegador:  http://IP-DEL-SERVIDOR:8090
+
+3) Actualizar a una versión nueva
+---------------------------------
+  Repetir 1) y en el servidor:
+    cd /RUTA/EN/EL/SERVIDOR && tar -xzf psi_tops_web.tgz
+  No hace falta reiniciar el contenedor: nginx sirve los archivos nuevos.
+  En el navegador, recargar la página.
+
+Si algo no va
+-------------
+* La página carga pero dice que no puede conectar con la API:
+  - revisar API_BASE.txt: debe ser la IP del servidor tal como la ve la PC
+    o el celular (no "localhost"), con el puerto del backend;
+  - probar en el navegador  http://IP-DEL-SERVIDOR:8000/health ;
+  - si la IP del servidor cambió, hay que volver a empaquetar con la nueva.
+* Error 403 al abrir la web: permisos de los archivos. En el servidor:
+    chmod -R a+rX web
+* El puerto 8090 está ocupado: cambiar el número de la izquierda en
+  docker-compose.yml ("8090:80") y volver a ejecutar  docker compose up -d
+* "docker compose up" no puede bajar la imagen nginx: el servidor necesita
+  salida a Internet la primera vez (o cargar la imagen a mano con docker load).
