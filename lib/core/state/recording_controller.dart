@@ -43,8 +43,12 @@ enum RecordState { idle, recording, paused }
 /// Usa el historizador del backend: las lecturas van a la tabla `Plc_VR` de
 /// SQL Server, dentro del turno que se elige (Turno 1, 2, 3… creados en
 /// Base de datos → Turnos). Los turnos se reutilizan: detener NO los cierra.
-/// - Iniciar: `PUT /historico/tags` + `PUT /historico/config` +
-///   `POST /historico/iniciar`.
+/// - Iniciar: `GET /planta/historizar` (para saber con qué nombre guarda
+///   el modelo de planta cada variable) + `PUT /historico/tags` +
+///   `PUT /historico/config` + `POST /historico/iniciar`.
+/// Esto es el grabado MANUAL. Desde el backend 1.6 las variables del modelo
+/// de planta se guardan además solas (capa automática), y si una variable
+/// está en las dos listas con el mismo nombre no se repiten filas.
 /// - Mientras graba: `GET /historico` y `GET /plc-vr?id_turnos=` (registros
 ///   guardados del turno) cada [activePoll].
 /// - Pausar y Detener = `POST /historico/detener` sin cerrar el turno;
@@ -103,6 +107,10 @@ class RecordingController extends ChangeNotifier {
 
   /// Total de lecturas en Plc_VR (`GET /plc-vr/resumen`); null = no se sabe.
   int? totalReadings;
+
+  /// Variables del modelo de planta que el servidor está guardando solo
+  /// (capa automática del backend 1.6); 0 = no lo hace o no se sabe.
+  int autoTags = 0;
 
   /// Esperando una respuesta de iniciar / pausar / detener.
   bool busy = false;
@@ -216,6 +224,22 @@ class RecordingController extends ChangeNotifier {
 
   static String _cut(String s, int n) => s.length <= n ? s : s.substring(0, n);
 
+  /// La selección con el nombre con que se guarda en la base. Las variables
+  /// que están en el modelo de planta llevan su máquina y su nombre del
+  /// modelo ("I1A" · "vel_salida"): así las encuentran Detalle de máquina e
+  /// Histórico. Las demás, el PLC y la ruta del tag, como siempre.
+  Future<List<HistorianTag>> _namedTags(PlcApi a) async {
+    final manual = _tagList();
+    final List<HistorianTag> model;
+    try {
+      model = await a.plantHistorianTags();
+    } on ApiException {
+      return manual; // backend sin modelo de planta
+    }
+    final byKey = {for (final t in model) '${t.plcId}|${t.tag}': t};
+    return [for (final t in manual) byKey['${t.plcId}|${t.tag}'] ?? t];
+  }
+
   PlcApi _api() =>
       api ?? (throw const ApiException('No hay conexión con la API.'));
 
@@ -231,7 +255,7 @@ class RecordingController extends ChangeNotifier {
       final status = await a.dbStatus();
       db = status;
       if (!status.connected) throw ApiException(status.problem);
-      await a.setHistorianTags(_tagList());
+      await a.setHistorianTags(await _namedTags(a));
       await a.setHistorianConfig(
         mode: interval.mode,
         intervalMs: interval.seconds == null ? null : interval.intervalMs,
@@ -342,6 +366,7 @@ class RecordingController extends ChangeNotifier {
       final d = isActive ? db : await a.dbStatus();
       if (gen != _gen || busy || _disposed) return;
       db = d;
+      autoTags = h.autoRecording ? h.autoTags : 0;
       lastInsert = h.lastInsert ?? lastInsert;
       await _apply(a, h);
       error = h.error;

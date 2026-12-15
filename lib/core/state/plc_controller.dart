@@ -335,13 +335,38 @@ class PlcController extends ChangeNotifier {
     _plcs[r.plcId] = PlcInfo(
       id: r.plcId,
       host: req.host.trim(),
-      port: req.isS7 ? 102 : (req.port ?? 4840),
+      port: req.isOpc ? (req.port ?? 4840) : req.transport.defaultPort,
       transport: req.transport,
       endpoint: r.endpoint,
       name: req.name.trim().isEmpty ? null : req.name.trim(),
       rack: req.isS7 ? req.rack : null,
       slot: req.isS7 ? req.slot : null,
       status: PlcStatus.connecting,
+    );
+    _markDirty(immediate: true);
+    unawaited(refresh());
+    return r;
+  }
+
+  /// Da de alta un PLC lógico del modelo de planta ([name], p. ej.
+  /// "R3A-PLC") con los datos de su gateway EtherNet/IP: queda enlazado con
+  /// sus máquinas en la Vista de planta.
+  Future<AddPlcResult> addPlantPlc(String name, PlcRequest req) async {
+    final r = await api.registerPlantPlc(name, req);
+    if (_disposed) return r;
+    // Se muestra ya, conectando; el refresco trae el resto.
+    _plcs.putIfAbsent(
+      r.plcId,
+      () => PlcInfo(
+        id: r.plcId,
+        host: req.host.trim(),
+        port: req.transport.defaultPort,
+        transport: req.transport,
+        name: name,
+        status: PlcStatus.connecting,
+        enipTags: req.enipTags,
+        enip: req.enip,
+      ),
     );
     _markDirty(immediate: true);
     unawaited(refresh());

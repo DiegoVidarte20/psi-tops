@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,8 @@ import 'package:psi_tops/data/api/plc_socket.dart';
 import 'package:psi_tops/data/models/plc.dart';
 import 'package:psi_tops/data/models/plc_api_models.dart';
 import 'package:psi_tops/presentation/views/machine_detail/widgets/shifts_table.dart';
+import 'package:psi_tops/presentation/widgets/chip_checkbox.dart';
+import 'package:psi_tops/presentation/widgets/date_time_field.dart';
 
 import 'support/fake_plc_api.dart';
 
@@ -102,7 +105,7 @@ void main() {
       await tester.tap(inSidebar('Histórico y gráficas'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Guardar vista'), findsOneWidget);
+      expect(find.text('Exportar selección'), findsOneWidget);
       expect(find.text('Estado de planta en tiempo real'), findsNothing);
       // el grupo sigue abierto en la nueva sección
       expect(inSidebar('Vista de planta'), findsOneWidget);
@@ -138,7 +141,7 @@ void main() {
 
       // Lista de máquinas en el sidebar + contenido del detalle
       expect(find.text('MÁQUINAS'), findsOneWidget);
-      expect(find.text('Línea 2 · PLC L2-INT · DB_DATA'), findsOneWidget);
+      expect(find.text('Línea 2 · I2A-PLC · 172.16.50.18'), findsOneWidget);
       expect(
         find.text('Estado de máquina · encendido / apagado'),
         findsOneWidget,
@@ -206,9 +209,14 @@ void main() {
   });
 
   group('Detalle de máquina', () {
-    Future<void> openDetail(WidgetTester tester, Size size, String id) async {
+    Future<void> openDetail(
+      WidgetTester tester,
+      Size size,
+      String id, {
+      FakePlcServer? server,
+    }) async {
       setScreen(tester, size);
-      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
+      await tester.pumpWidget(MyApp(plcController: testPlc(server).ctrl));
       await tester.pump();
       final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
       nav.pushReplacementNamed('/maquina/$id');
@@ -216,19 +224,34 @@ void main() {
     }
 
     testWidgets('web: KPIs, gráficas, turnos y variables', (tester) async {
-      await openDetail(tester, const Size(1440, 900), 'integrado-1a');
+      await openDetail(tester, const Size(1440, 900), 'I1A');
 
       expect(find.text('En marcha desde 06:12'), findsOneWidget);
+      expect(find.text('Línea 1 · I1A-PLC · 172.16.50.14'), findsOneWidget);
+      // Recuadros: los del modelo de planta, con su valor y su subtexto.
       expect(find.text('VELOCIDAD DE SALIDA'), findsOneWidget);
+      expect(find.text('Promedio del turno 11,8 m/min'), findsOneWidget);
       expect(find.text('HORÓMETRO'), findsOneWidget);
       expect(
         find.text('Estado de máquina · encendido / apagado'),
         findsOneWidget,
       );
       expect(find.text('Velocidad de máquina (m/min)'), findsOneWidget);
+      // Sin lecturas guardadas las gráficas lo dicen (no se inventan).
+      expect(
+        find.text('Sin lecturas guardadas en este rango.'),
+        findsNWidgets(2),
+      );
+      // Turnos: filas y columnas de la máquina; el turno en curso, marcado.
       expect(find.text('Turnos de hoy'), findsOneWidget);
+      expect(find.text('06:00 – 14:00 · en curso'), findsOneWidget);
+      expect(find.text('HORAS EN MARCHA'), findsOneWidget);
+      expect(find.text('Turno total'), findsOneWidget);
+      expect(find.text('610 m'), findsOneWidget);
+      // Variables: valor actual y tag del PLC de donde sale.
       expect(find.text('Variables monitoreadas'), findsOneWidget);
-      expect(find.text('DB_DATA.VEL_SALIDA'), findsOneWidget);
+      expect(find.text('"Bloque de datos_1".PV_VEL_HSC2'), findsOneWidget);
+      expect(find.text('Origen: I1A-PLC · 172.16.50.14'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Columna derecha fija de 340 px a la derecha de las gráficas
@@ -239,7 +262,7 @@ void main() {
 
     testWidgets('botones de rango compactos (web y móvil)', (tester) async {
       for (final size in const [Size(1440, 900), Size(390, 844)]) {
-        await openDetail(tester, size, 'integrado-1a');
+        await openDetail(tester, size, 'I1A');
         final title = tester.getRect(
           find.text('Estado de máquina · encendido / apagado'),
         );
@@ -266,32 +289,112 @@ void main() {
     });
 
     testWidgets('web: cambia el rango de la gráfica', (tester) async {
-      await openDetail(tester, const Size(1440, 900), 'integrado-1a');
+      final server = FakePlcServer();
+      setScreen(tester, const Size(1440, 900));
+      await tester.pumpWidget(MyApp(plcController: testPlc(server).ctrl));
+      await tester.pump();
+      tester
+          .state<NavigatorState>(find.byType(Navigator).first)
+          .pushReplacementNamed('/maquina/I1A');
+      await tester.pumpAndSettle();
+
+      // Las gráficas piden al servidor las series ya reducidas: el estado
+      // por cambios (con los huecos marcados) y las velocidades promediadas.
+      Iterable<Map<String, String>> series() => server.requests
+          .where((r) => r.url.path == '/historico/serie')
+          .map((r) => r.url.queryParameters)
+          .where((q) => q['maquina'] == 'I1A');
+      expect(
+        series().map((q) => q['variable']).toSet(),
+        {'estado_maquina', 'vel_salida,vel_alimentacion'},
+      );
+      final estado = series().firstWhere(
+        (q) => q['variable'] == 'estado_maquina',
+      );
+      expect(estado['agregacion'], 'cambios');
+      expect(estado['hueco_s'], '180');
+      final before = series().length;
+
       await tester.tap(find.text('24 h'));
       await tester.pumpAndSettle();
+      expect(series().length, before + 2); // vuelve a consultar el rango nuevo
+      // "Turno": desde el inicio del turno activo que informa el servidor.
       await tester.tap(find.text('Turno'));
+      await tester.pumpAndSettle();
+      expect(series().length, before + 4);
+      expect(series().last['desde'], endsWith('T00:00:00'));
+      await tester.tap(find.text('1 h'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('web: rompedora muestra sus KPIs propios', (tester) async {
-      await openDetail(tester, const Size(1440, 900), 'rompedora-2a');
-      expect(find.text('VELOCIDAD DE MÁQUINA'), findsOneWidget);
-      expect(find.text('ESTIRAMIENTO'), findsOneWidget);
-      expect(find.text('DB_DATA.ESTIRAMIENTO'), findsOneWidget);
+    testWidgets('web: con lecturas guardadas dibuja las gráficas', (
+      tester,
+    ) async {
+      await openDetail(
+        tester,
+        const Size(1440, 900),
+        'I1A',
+        server: FakePlcServer()..conHistorico = true,
+      );
+      expect(find.text('Sin lecturas guardadas en este rango.'), findsNothing);
+      expect(find.byType(LineChart), findsNWidgets(2));
+      // Ventana de 2 h en 24 puntos: uno cada 5 min.
+      expect(
+        find.text('Promedio cada 5 min · 1\u00A0440 lecturas'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
     });
 
-    testWidgets('web: botón Ver histórico navega', (tester) async {
-      await openDetail(tester, const Size(1440, 900), 'integrado-1a');
+    testWidgets('web: rompedora muestra sus KPIs propios', (tester) async {
+      await openDetail(tester, const Size(1440, 900), 'R2A');
+      expect(find.text('VELOCIDAD DE MÁQUINA'), findsOneWidget);
+      // Dato "No necesario" del modelo: el recuadro lo dice, sin valor.
+      expect(find.text('ESTIRAMIENTO'), findsOneWidget);
+      expect(find.text('No disponible en este equipo'), findsOneWidget);
+      // Turnos con las columnas de las rompedoras (sin producción).
+      expect(find.text('TRABAJO'), findsOneWidget);
+      expect(find.text('PRODUCCIÓN'), findsNothing);
+      expect(find.text('"Bloque de datos_100".VELOCIDAD_1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('web: máquina sin PLC no muestra valores', (tester) async {
+      await openDetail(tester, const Size(1440, 900), 'R1C');
+      expect(find.textContaining('Sin origen'), findsWidgets);
+      expect(find.text('Línea 1 · Sin PLC asignado'), findsOneWidget);
+      expect(
+        find.text('Esta máquina no tiene variables de PLC asignadas.'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('web: botón Ver histórico abre el histórico de la máquina', (
+      tester,
+    ) async {
+      final server = FakePlcServer()..conHistorico = true;
+      await openDetail(tester, const Size(1440, 900), 'R2A', server: server);
       await tester.tap(find.text('Ver histórico'));
       await tester.pumpAndSettle();
       expect(find.text('Histórico y gráficas'), findsWidgets);
-      expect(find.text('Guardar vista'), findsOneWidget);
+      expect(find.text('Exportar selección'), findsOneWidget);
+      // Llega con esa máquina marcada y ya consultada.
+      expect(
+        find.widgetWithText(ChipCheckbox, 'Rompedora 2A'),
+        findsOneWidget,
+      );
+      final resumen = server.requests.lastWhere(
+        (r) => r.url.path == '/historico/resumen',
+      );
+      expect(resumen.url.queryParameters['maquina'], 'R2A');
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('móvil: todo apilado y sin errores', (tester) async {
-      await openDetail(tester, const Size(360, 800), 'integrado-2b');
-      expect(find.text('En pausa desde 09:38'), findsOneWidget);
+      await openDetail(tester, const Size(360, 800), 'I2B');
+      expect(find.text('En marcha desde 06:12'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // En móvil la tabla de turnos va debajo de las gráficas
@@ -317,14 +420,22 @@ void main() {
   });
 
   group('Histórico y gráficas', () {
-    Future<void> openHistory(WidgetTester tester, Size size) async {
+    /// Abre la sección. Con [data] el histórico simulado tiene lecturas de
+    /// las máquinas con PLC; sin él, la base está vacía.
+    Future<FakePlcServer> openHistory(
+      WidgetTester tester,
+      Size size, {
+      bool data = true,
+    }) async {
+      final server = FakePlcServer()..conHistorico = data;
       setScreen(tester, size);
-      await tester.pumpWidget(MyApp(plcController: testPlc().ctrl));
+      await tester.pumpWidget(MyApp(plcController: testPlc(server).ctrl));
       await tester.pump();
       tester
           .state<NavigatorState>(find.byType(Navigator).first)
           .pushReplacementNamed('/historico');
       await tester.pumpAndSettle();
+      return server;
     }
 
     Finder vScroll() => find
@@ -333,7 +444,16 @@ void main() {
         )
         .first;
 
-    testWidgets('gráfica de velocidad: acercar, mover y restablecer', (
+    /// Máquinas de la última consulta de [path] ("I1A,I1B").
+    String? lastMachines(FakePlcServer server, String path) => server.requests
+        .lastWhere((r) => r.url.path == path)
+        .url
+        .queryParameters['maquina'];
+
+    const productionTitle = 'Producción por día (m) · Integrado 1A vs 1B';
+    const hoursTitle = 'Horas en marcha vs detenida por turno · rango';
+
+    testWidgets('gráfica del rango: acercar, mover y restablecer', (
       tester,
     ) async {
       await openHistory(tester, const Size(1440, 900));
@@ -351,7 +471,7 @@ void main() {
       await tap('chart-zoom-in');
       await tap('chart-zoom-in');
       expect(find.text('×4.0 · arrastre para moverse'), findsOneWidget);
-      // Con zoom, el eje X muestra horas ("09/10 · 06:00").
+      // Con zoom, el eje X muestra horas ("26/11 06:00").
       expect(find.textContaining(':00'), findsWidgets);
       await tap('chart-pan-right');
       await tap('chart-zoom-out');
@@ -364,40 +484,96 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('web: filtros en 6 columnas, KPIs y gráficas', (tester) async {
-      await openHistory(tester, const Size(1440, 900));
+    testWidgets('web: filtros en 6 columnas y cifras del servidor', (
+      tester,
+    ) async {
+      final server = await openHistory(tester, const Size(1440, 900));
 
       expect(find.text('DESDE'), findsOneWidget);
+      expect(find.text('VARIABLE DE LA GRÁFICA'), findsOneWidget);
       expect(find.text('AGRUPACIÓN'), findsOneWidget);
       expect(find.text('MÁQUINAS A GRAFICAR'), findsOneWidget);
-      expect(find.text('REGISTROS CARGADOS'), findsOneWidget);
-      expect(find.text('PARADAS DETECTADAS'), findsOneWidget);
       // xl: los 6 campos en una sola fila
       expect(
         tester.getRect(find.text('AGRUPACIÓN')).top,
         tester.getRect(find.text('DESDE')).top,
       );
-      // Por defecto se cargan Integrado 1A e Integrado 1B
+      // Al abrir se consultan solos los dos integrados de la línea 1, las
+      // cinco consultas con las mismas máquinas.
+      for (final path in const [
+        '/historico/resumen',
+        '/historico/produccion-diaria',
+        '/historico/horas-turno',
+        '/historico/paradas',
+        '/historico/serie',
+      ]) {
+        expect(lastMachines(server, path), 'I1A,I1B', reason: path);
+      }
+      // La gráfica: la velocidad principal de cada máquina, promediada.
+      final serie = server.requests
+          .lastWhere((r) => r.url.path == '/historico/serie')
+          .url
+          .queryParameters;
+      expect(serie['variable'], 'vel_salida');
+      expect(serie['agregacion'], 'promedio');
+      expect(serie['puntos'], '600');
+
+      // Tarjetas: sumas de lo que respondió el servidor (2 × 19 866…). Los
+      // miles van con espacio de no separación (\u00A0), como formatNumber.
+      expect(find.text('LECTURAS EN EL RANGO'), findsOneWidget);
+      expect(find.text('39\u00A0732'), findsOneWidget);
+      expect(find.textContaining('32\u00A0088'), findsOneWidget);
       expect(find.text('Integrado 1A + Integrado 1B'), findsOneWidget);
-      expect(
-        find.text('Producción por día (m) · Integrado 1A vs 1B'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('media de 2 máquinas'), findsOneWidget);
+      expect(find.textContaining('Disponibilidad 95,0 %'), findsOneWidget);
+      expect(find.text('PARADAS DETECTADAS'), findsOneWidget);
+      expect(find.textContaining('Más larga: 45 min'), findsOneWidget);
+      expect(find.text(productionTitle), findsOneWidget);
 
       await tester.scrollUntilVisible(
-        find.text('Horas trabajo vs pausa por turno · rango'),
+        find.text(hoursTitle),
         300,
         scrollable: vScroll(),
       );
       // lg: barras y panel de turnos lado a lado
-      final bars = tester.getRect(
-        find.text('Producción por día (m) · Integrado 1A vs 1B'),
-      );
-      final hours = tester.getRect(
-        find.text('Horas trabajo vs pausa por turno · rango'),
-      );
+      final bars = tester.getRect(find.text(productionTitle));
+      final hours = tester.getRect(find.text(hoursTitle));
       expect((bars.top - hours.top).abs(), lessThan(4));
       expect(hours.left, greaterThan(bars.right));
+      // Paradas una por una, la más larga primero.
+      expect(
+        find.text('Paradas del rango · de mayor a menor duración'),
+        findsOneWidget,
+      );
+      expect(find.text('45 min'), findsNWidgets(2));
+      expect(find.text('20 min'), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('base sin lecturas: lo dice y no inventa nada', (tester) async {
+      await openHistory(tester, const Size(1440, 900), data: false);
+
+      expect(
+        find.text(
+          'Sin lecturas guardadas de «Velocidad principal» en este rango.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Sin producción registrada en este rango.'),
+        findsOneWidget,
+      );
+      expect(find.text('Sin horas por turno en este rango.'), findsOneWidget);
+      expect(
+        find.text('No se pudieron calcular las paradas.'),
+        findsOneWidget,
+      );
+      // El motivo que da el servidor, en las tarjetas y en los paneles.
+      expect(
+        find.textContaining('sin lecturas de estado_maquina en el rango'),
+        findsWidgets,
+      );
+      expect(find.byType(BarChart), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -414,22 +590,81 @@ void main() {
       await tester.pumpAndSettle(const Duration(seconds: 5));
     });
 
-    testWidgets('cargar otra selección actualiza las series', (tester) async {
-      await openHistory(tester, const Size(1440, 900));
-      // agrega Rompedora 1A (tipo: Todos no es necesario, el chip es de la línea)
-      await tester.tap(find.text('Rompedora 1A'));
+    testWidgets('cargar otra selección consulta esas máquinas', (tester) async {
+      final server = await openHistory(tester, const Size(1440, 900));
+      // Se desmarca Integrado 1B: queda solo Integrado 1A.
+      await tester.tap(find.widgetWithText(ChipCheckbox, 'Integrado 1B'));
       await tester.pump();
       await tester.tap(find.text('Cargar datos'));
-      await tester.pump();
-      expect(find.text('Cargando'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
+      expect(lastMachines(server, '/historico/resumen'), 'I1A');
+      expect(lastMachines(server, '/historico/serie'), 'I1A');
       expect(
-        find.text('Rompedora 1A + Integrado 1A + Integrado 1B'),
+        find.text('Producción por día (m) · Integrado 1A'),
         findsOneWidget,
       );
-      expect(find.text('3 máquinas'), findsNothing);
+      expect(find.text('19\u00A0866'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('rompedoras: su velocidad y sin producción', (tester) async {
+      final server = await openHistory(tester, const Size(1440, 900));
+      await tester.tap(find.text('Integrado'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rompedora').last);
+      await tester.pumpAndSettle();
+      // Las rompedoras con PLC de la línea; la que no tiene, avisada.
+      expect(find.widgetWithText(ChipCheckbox, 'Rompedora 1A'), findsOneWidget);
+      expect(
+        find.text('Sin PLC asignado (sin histórico): Rompedora 1C'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cargar datos'));
+      await tester.pumpAndSettle();
+
+      expect(lastMachines(server, '/historico/resumen'), 'R1A,R1B');
+      final serie = server.requests
+          .lastWhere((r) => r.url.path == '/historico/serie')
+          .url
+          .queryParameters;
+      expect(serie['variable'], 'vel_maquina');
+      // No tienen contadores de producción: se dice, no se pone cero.
+      expect(
+        find.text('Sin producción registrada en este rango.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Rompedora 1A: la máquina no tiene contadores de producción '
+          'en el modelo',
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('exportar selección: máquinas y rango cargados', (
+      tester,
+    ) async {
+      final saved = <String>[];
+      final before = fileSaver;
+      fileSaver = (name, bytes, mime) async {
+        saved.add(name);
+        return true;
+      };
+      addTearDown(() => fileSaver = before);
+
+      final server = await openHistory(tester, const Size(1440, 900));
+      await tester.tap(find.text('Exportar selección'));
+      await tester.pumpAndSettle();
+
+      final b = server.lastExport!;
+      expect(b['maquinas'], ['I1A', 'I1B']);
+      expect(b['desde'], endsWith('T00:00:00'));
+      expect(b['hasta'], isNotNull);
+      expect(saved.single, endsWith('.xlsx'));
+      expect(find.text('Excel exportado'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
     });
 
     testWidgets('móvil: todo apilado y sin errores', (tester) async {
@@ -450,16 +685,12 @@ void main() {
         tester.getRect(find.text('Limpiar filtros')).top,
       );
       await tester.scrollUntilVisible(
-        find.text('Horas trabajo vs pausa por turno · rango'),
+        find.text(hoursTitle),
         300,
         scrollable: vScroll(),
       );
-      final bars = tester.getRect(
-        find.text('Producción por día (m) · Integrado 1A vs 1B'),
-      );
-      final hours = tester.getRect(
-        find.text('Horas trabajo vs pausa por turno · rango'),
-      );
+      final bars = tester.getRect(find.text(productionTitle));
+      final hours = tester.getRect(find.text(hoursTitle));
       expect(hours.top, greaterThan(bars.bottom));
       expect(tester.takeException(), isNull);
     });
@@ -470,8 +701,8 @@ void main() {
       await openHistory(tester, const Size(1440, 900));
       final desde = tester.getRect(
         find
-            .ancestor(
-              of: find.text('07/10/2026 06:00'),
+            .descendant(
+              of: find.byType(DateTimeField).first,
               matching: find.byType(AnimatedContainer),
             )
             .first,
@@ -479,7 +710,7 @@ void main() {
       final linea = tester.getRect(
         find
             .ancestor(
-              of: find.byType(DropdownButton<int>),
+              of: find.byType(DropdownButton<String>).first,
               matching: find.byType(Container),
             )
             .first,
@@ -487,7 +718,14 @@ void main() {
       expect(desde.height, linea.height);
       expect(desde.top, linea.top);
 
-      await tester.tap(find.text('07/10/2026 06:00'));
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(DateTimeField).first,
+              matching: find.byType(AnimatedContainer),
+            )
+            .first,
+      );
       await tester.pumpAndSettle();
       expect(find.byType(DatePickerDialog), findsOneWidget);
       expect(find.text('Cancelar'), findsOneWidget); // en español
@@ -496,7 +734,7 @@ void main() {
       expect(find.byType(DatePickerDialog), findsNothing);
     });
 
-    testWidgets('barras verde/ámbar visibles (horas por turno)', (
+    testWidgets('barras verde/roja visibles (horas por turno)', (
       tester,
     ) async {
       await openHistory(tester, const Size(1440, 900));
@@ -506,12 +744,15 @@ void main() {
           (w) => w is ColoredBox && w.color == c,
         ),
       );
+      // Un tramo en marcha y otro detenida por cada turno (1, 2 y 3).
       expect(bars(AppColors.run), findsNWidgets(3));
-      expect(bars(AppColors.pause), findsNWidgets(3));
+      expect(bars(AppColors.stop), findsNWidgets(3));
       for (var i = 0; i < 3; i++) {
         expect(tester.getSize(bars(AppColors.run).at(i)).height, 10);
-        expect(tester.getSize(bars(AppColors.pause).at(i)).height, 10);
+        expect(tester.getSize(bars(AppColors.stop).at(i)).height, 10);
       }
+      // Suma de las dos máquinas: 7,58 + 7,58 y 0,42 + 0,42.
+      expect(find.text('15,2 h / 0,8 h'), findsOneWidget);
     });
   });
 
@@ -523,7 +764,7 @@ void main() {
     await tester.pump();
     tester
         .state<NavigatorState>(find.byType(Navigator).first)
-        .pushReplacementNamed('/maquina/integrado-1a');
+        .pushReplacementNamed('/maquina/I1A');
     await tester.pumpAndSettle();
     final run = find.descendant(
       of: find.byType(ShiftsTable),
@@ -689,6 +930,9 @@ void main() {
     testWidgets('las columnas marcadas son las de la tabla', (tester) async {
       await openDb(tester, const Size(1440, 900));
       expect(find.text('DB_OPCUA_Test.Data.Real32.1.Value'), findsNothing);
+      // La casilla queda por debajo de los 900 px: hay que traerla a la vista.
+      await tester.ensureVisible(find.text('Tag del PLC'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Tag del PLC'));
       await tester.pumpAndSettle();
       expect(find.text('DB_OPCUA_Test.Data.Real32.1.Value'), findsWidgets);
@@ -699,9 +943,15 @@ void main() {
       tester,
     ) async {
       final server = await openDb(tester, const Size(1440, 900));
+      // La casilla y luego la fila quedan fuera de los 900 px: a la vista.
+      await tester.ensureVisible(find.text('Tag del PLC'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Tag del PLC'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('DB_OPCUA_Test.Data.Real32.1.Value').first);
+      final tag = find.text('DB_OPCUA_Test.Data.Real32.1.Value').first;
+      await tester.ensureVisible(tag);
+      await tester.pumpAndSettle();
+      await tester.tap(tag);
       await tester.pumpAndSettle();
       final q = lastQuery(server);
       expect(q['maquina'], 'PLC_1');
@@ -748,7 +998,14 @@ void main() {
         'real32.1',
       );
       await tester.pumpAndSettle();
-      expect(find.text('Data.Real32.0.Value'), findsNothing);
+      // Solo dentro de la ventana: la tabla de detrás sigue mostrando ambas.
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('Data.Real32.0.Value'),
+        ),
+        findsNothing,
+      );
       expect(find.text('1 de 2'), findsOneWidget);
       await tester.tap(find.text('Data.Real32.1.Value').last);
       await tester.pumpAndSettle();
@@ -778,7 +1035,9 @@ void main() {
       await openDb(tester, const Size(1440, 900));
       await tester.tap(find.text('Usuarios'));
       await tester.pumpAndSettle();
-      expect(find.text('Carlos Huamán'), findsOneWidget);
+      // Los de la tabla Usuarios de la base (GET /usuarios), no en duro.
+      expect(find.text('Admin Planta'), findsOneWidget);
+      expect(find.text('03/11/2026 09:41'), findsOneWidget);
       await tester.tap(find.text('Turnos'));
       await tester.pumpAndSettle();
       expect(find.text('Crear turno'), findsOneWidget);
@@ -816,7 +1075,8 @@ void main() {
       await tester.pumpAndSettle();
       // El de dbServer(), con sus horas reales.
       expect(find.text('Turno 1'), findsOneWidget);
-      expect(find.text('Activo'), findsOneWidget);
+      // Está cerrado en la base: no se puede elegir al grabar.
+      expect(find.text('Inactivo'), findsOneWidget);
 
       // Crear
       await tester.tap(find.byKey(const ValueKey('shift-new')));
@@ -846,7 +1106,11 @@ void main() {
       await tester.tap(find.text('Eliminar'));
       await tester.pumpAndSettle(const Duration(seconds: 5));
       expect(server.turnos, hasLength(1));
-      expect(find.text('Turno 3'), findsNothing);
+      // Ya no está en la tabla (el aviso "Turno eliminado" sí lo nombra).
+      expect(
+        find.descendant(of: find.byType(Table), matching: find.text('Turno 3')),
+        findsNothing,
+      );
     });
 
     testWidgets('móvil: apilado, tabla con scroll y paginación', (
@@ -915,7 +1179,8 @@ void main() {
       final detail = tester.getRect(find.textContaining('Variables del PLC'));
       expect(detail.left, greaterThan(list.left + 350));
       // variables: DB -> sueltas, estructuras y arrays (matriz)
-      expect(find.text('DB_OPCUA_Test'), findsOneWidget);
+      // La fila del DB lleva su nombre y, en la misma línea, el resumen.
+      expect(find.textContaining('DB_OPCUA_Test  · '), findsOneWidget);
       expect(find.text('var_plc2'), findsOneWidget);
       expect(find.text('1\u00A0200'), findsOneWidget);
       expect(find.text('InitDone'), findsOneWidget); // estructura Data
@@ -930,10 +1195,14 @@ void main() {
       expect(tester.getSize(find.text('VALUE')).height, greaterThan(10));
       expect(find.text('500 ms'), findsOneWidget);
       // plegar el array oculta su matriz
+      await tester.ensureVisible(find.text('Data.Real32'));
+      await tester.pump();
       await tester.tap(find.text('Data.Real32'));
       await tester.pump();
       expect(find.text('22,5'), findsNothing);
       // filtro por tipo
+      await tester.ensureVisible(find.textContaining('Booleanos'));
+      await tester.pump();
       await tester.tap(find.textContaining('Booleanos'));
       await tester.pump();
       expect(find.text('var_plc2'), findsNothing);
@@ -1081,8 +1350,7 @@ void main() {
       expect(find.text('● 2 grabando'), findsOneWidget);
 
       // Detener (pide confirmación)
-      await tester.tap(find.byKey(const ValueKey('rec-stop')));
-      await tester.pump();
+      await tapKey('rec-stop');
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('Detener'));
       await tester.pump();
@@ -1208,6 +1476,120 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('agregar S7-300 por gateway EtherNet/IP, enlazado al modelo', (
+      tester,
+    ) async {
+      final server = FakePlcServer();
+      await openConn(tester, const Size(1440, 900), server);
+      await tester.tap(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '172.16.50.30');
+      await tester.tap(find.text('EtherNet/IP (44818)'));
+      await settle(tester);
+      expect(
+        find.text('Dirección IP del gateway'.toUpperCase()),
+        findsOneWidget,
+      );
+      // Sin la lista de variables no deja agregar.
+      expect(find.text('Escriba las variables del bloque'), findsOneWidget);
+
+      // Identificar le pregunta al gateway, no a la CPU.
+      await tester.tap(find.text('Identificar'));
+      await settle(tester);
+      expect(find.text('Anybus X-gateway'), findsOneWidget);
+
+      // Al elegir el PLC del modelo, la lista sale con los nombres que el
+      // modelo busca (los de sus tags de TIA).
+      const lista = 'ESTADO_MAQUINA;IN;0;UINT\nVELOCIDAD_1;IN;2;UINT';
+      await tester.ensureVisible(find.text('Ninguno · PLC suelto'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ninguno · PLC suelto'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('R3A-PLC · S7-300 · R3A, R3B').last);
+      await settle(tester);
+      final tags = find.descendant(
+        of: find.byKey(const ValueKey('enip-tags')),
+        matching: find.byType(TextField),
+      );
+      expect(tester.widget<TextField>(tags).controller!.text, lista);
+      expect(find.text('Escriba las variables del bloque'), findsNothing);
+
+      // El bloque crudo, para comprobar posiciones con el equipo delante.
+      await tester.ensureVisible(find.byKey(const ValueKey('enip-read')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('enip-read')));
+      await settle(tester);
+      expect(find.text('Hex: 00 01 01 63 04 B0 00 2A'), findsOneWidget);
+      expect(find.text('UInt: 1 · 355 · 1200 · 42'), findsOneWidget);
+
+      await tester.tap(find.text('Agregar PLC').last);
+      await settle(tester);
+      // Va por el modelo de planta: queda con su gateway y dado de alta.
+      final plc = server.plantaPlcs.single;
+      expect(plc['host'], '172.16.50.30');
+      expect(plc['transporte'], 'ethernetip');
+      expect(plc['enip_tags'], lista);
+      expect(plc['enip'], {
+        'modo': 'explicito',
+        'entrada': 100,
+        'salida': 150,
+        'orden_bytes': 'big',
+      });
+      expect(plc['dado_de_alta'], isTrue);
+      expect(server.lastAdd, isNull); // no pasó por POST /plcs
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('PLC agregado'), findsOneWidget); // toast
+      expect(server.plcs.single['plc_id'], '172.16.50.30');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('EtherNet/IP suelto: comprobar la lista y POST /plcs', (
+      tester,
+    ) async {
+      final server = FakePlcServer()..plantaPlcs.clear();
+      await openConn(tester, const Size(1440, 900), server);
+      await tester.tap(find.text('Agregar PLC'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '172.16.50.31');
+      await tester.tap(find.text('EtherNet/IP (44818)'));
+      await settle(tester);
+      // Sin PLC del modelo pendientes no se ofrece enlazar.
+      expect(find.text('Ninguno · PLC suelto'), findsNothing);
+
+      final tags = find.descendant(
+        of: find.byKey(const ValueKey('enip-tags')),
+        matching: find.byType(TextField),
+      );
+      await tester.ensureVisible(tags);
+      await tester.enterText(tags, 'estado;IN;0;UINT\nvel;IN;2;UINT;0.1');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Comprobar la lista'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Comprobar la lista'));
+      await settle(tester);
+      expect(
+        find.text('2 variables · entrada 4 bytes · salida 0 bytes'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Agregar PLC').last);
+      await settle(tester);
+      expect(server.lastAdd, {
+        'host': '172.16.50.31',
+        'transporte': 'ethernetip',
+        'enip_tags': 'estado;IN;0;UINT\nvel;IN;2;UINT;0.1',
+        'enip': {
+          'modo': 'explicito',
+          'entrada': 100,
+          'salida': 150,
+          'orden_bytes': 'big',
+        },
+      });
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('enip://172.16.50.31:44818'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('quitar un PLC pide confirmación', (tester) async {
       final server = demoServer();
       await openConn(tester, const Size(1440, 900), server);
@@ -1226,7 +1608,8 @@ void main() {
         const Size(1440, 900),
         FakePlcServer()..down = true,
       );
-      expect(find.textContaining('No se pudo conectar con la API'), findsOneWidget);
+      // En el aviso de arriba y también en la tarjeta de grabado.
+      expect(find.textContaining('No se pudo conectar con la API'), findsWidgets);
       expect(find.text('Reintentar'), findsOneWidget);
     });
 

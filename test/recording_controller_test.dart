@@ -46,6 +46,32 @@ void main() {
     expect(RecordingController.variableOf('var_suelta'), 'var_suelta');
   });
 
+  test('las variables del modelo de planta se graban con su nombre', () async {
+    server.addShift('Turno 1');
+    server.plantaTags.add({
+      'plc_id': 'p1',
+      'tag': 'DB100.VEL',
+      'maquina': 'I1A',
+      'variable': 'vel_salida',
+      'unidad': 'm/min',
+      'activo': true,
+    });
+    r.setMany('p1', ['DB100.VEL', 'DB100.OTRA'], true);
+    await r.start(shiftId: 1, shiftName: 'Turno 1');
+
+    final tags = (server.hist['tags'] as List).cast<Map>();
+    expect(tags, hasLength(2)); // solo lo marcado, no todo el modelo
+    // La del modelo: máquina y variable como las buscan las pantallas.
+    final vel = tags.firstWhere((t) => t['tag'] == 'DB100.VEL');
+    expect(vel['maquina'], 'I1A');
+    expect(vel['variable'], 'vel_salida');
+    expect(vel['unidad'], 'm/min');
+    // La que no está en el modelo: PLC y ruta del tag, como siempre.
+    final otra = tags.firstWhere((t) => t['tag'] == 'DB100.OTRA');
+    expect(otra['maquina'], 'PLC_1');
+    expect(otra['variable'], 'OTRA');
+  });
+
   test('graba en el turno elegido, pausa, reanuda y detiene', () async {
     server.addShift('Turno 1');
     r.setMany('p1', ['DB_OPCUA_Test.Data.Real32.0.Value'], true);

@@ -2,49 +2,52 @@ import 'package:flutter/material.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
-import '../../../../core/utils/format.dart';
-import '../../../../data/models/machine.dart';
+import '../../../../data/models/plant_models.dart';
 import '../../../widgets/app_card.dart';
+import '../logic/machine_kpis.dart';
 
-/// "Turnos de hoy" (components/machine/ShiftsTable.tsx).
+/// "Turnos de hoy": la tabla de turnos que manda el backend para la máquina
+/// (una fila por turno; las columnas son las que la máquina tiene asignadas)
+/// y, debajo, los totales y la disponibilidad del turno.
 class ShiftsTable extends StatelessWidget {
   const ShiftsTable({super.key, required this.machine, required this.date});
 
-  final Machine machine;
+  final PlantMachine machine;
   final String date;
 
   @override
   Widget build(BuildContext context) {
     final pad = context.isSm ? 18.0 : 16.0;
-    final running = machine.status == MachineStatus.run;
-    final integrado = machine.type == MachineType.integrado;
-    final t1 = integrado ? machine.production : machine.outputSpeed * 48;
-    final t3Calc = (t1 * 0.705).round();
-    final t3 = integrado ? (t3Calc != 0 ? t3Calc : 5160) : 5240;
-    final t1Work = running ? 3.6 : 1.2;
-    final t1Pause = running ? 0.2 : 2.6;
-    final availability = ((t1Work + 7.4) / (t1Work + t1Pause + 8) * 100)
-        .round();
+    final groups = machine.groups;
+    final tableAt = groups.indexWhere(isShiftTableGroup);
 
-    final rows = [
-      _ShiftRow(
-        'Turno 1',
-        '06:00 – 14:00 · en curso',
-        formatNumber(t1Work, 1),
-        formatNumber(t1Pause, 1),
-        formatNumber(t1),
-        current: true,
-      ),
-      const _ShiftRow('Turno 2', '14:00 – 22:00', '—', '—', '—'),
-      _ShiftRow('Turno 3', '22:00 – 06:00', '7,4', '0,6', formatNumber(t3)),
-      _ShiftRow(
-        'Turno total',
-        'día de producción',
-        formatNumber(t1Work + 7.4, 1),
-        formatNumber(t1Pause + 0.6, 1),
-        formatNumber(t1 + t3),
-        bold: true,
-      ),
+    // Filas (turnos) y columnas en el orden en que llegan.
+    final rows = <String, _ShiftRow>{};
+    final columns = <String>[];
+    if (tableAt >= 0) {
+      for (final f in groups[tableAt].fields) {
+        final s = f.segments;
+        if (s.length < 3) continue;
+        final row = rows.putIfAbsent(s[1], () => _ShiftRow(_rowName(s[1])));
+        final col = cleanLabel(s.sublist(2).join(' · '));
+        final key = col.toLowerCase();
+        if (key.contains('en curso')) {
+          if (f.isOn) row.current = true;
+        } else if (key.contains('horario') || key.startsWith('hora de')) {
+          if (f.text.contains(RegExp(r'\d'))) row.schedule.add(f.text);
+        } else if (!f.notNeeded && !f.isInterface) {
+          row.cells[col] = f;
+          if (!columns.contains(col)) columns.add(col);
+        }
+      }
+    }
+    // Totales y disponibilidad: los grupos que siguen a la tabla.
+    final extras = <PlantField>[
+      if (tableAt >= 0)
+        for (final g in groups.skip(tableAt + 1))
+          if (!isVariablesGroup(g))
+            for (final f in g.fields)
+              if (!f.notNeeded && !f.isInterface && !f.isState) f,
     ];
 
     final head = AppText.overline(height: 1.2);
@@ -65,21 +68,25 @@ class ShiftsTable extends StatelessWidget {
                 r.name,
                 style: AppText.sans(
                   size: 13,
-                  weight: r.current || r.bold
+                  weight: r.current || r.isTotal
                       ? FontWeight.w600
                       : FontWeight.w400,
                 ),
               ),
-              Text(
-                r.sub,
-                style: AppText.sans(size: 11.5, color: AppColors.inkMuted),
-              ),
+              if (r.sub.isNotEmpty)
+                Text(
+                  r.sub,
+                  style: AppText.sans(size: 11.5, color: AppColors.inkMuted),
+                ),
             ],
           ),
         ),
-        _cell('${r.work} h', mono),
-        _cell('${r.pause} h', mono.copyWith(color: AppColors.pause)),
-        _cell('${r.prod} m', mono, right: pad),
+        for (var i = 0; i < columns.length; i++)
+          _cell(
+            r.cells[columns[i]]?.valueText ?? '—',
+            mono,
+            right: i == columns.length - 1 ? pad : 8,
+          ),
       ],
     );
 
@@ -108,90 +115,128 @@ class ShiftsTable extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          // Tabla a todo el ancho; en pantallas < 300 px hace scroll horizontal.
-          LayoutBuilder(
-            builder: (context, c) => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SizedBox(
-                width: c.maxWidth < 300 ? 300 : c.maxWidth,
-                child: Table(
-                  columnWidths: const {
-                    0: FlexColumnWidth(),
-                    1: IntrinsicColumnWidth(),
-                    2: IntrinsicColumnWidth(),
-                    3: IntrinsicColumnWidth(),
-                  },
-                  defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                  children: [
-                    TableRow(
-                      children: [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(pad, 8, 8, 8),
-                          child: Text('TURNO', style: head),
-                        ),
-                        _cell('TRABAJO', head),
-                        _cell('PAUSA', head),
-                        _cell('PRODUCCIÓN', head, right: pad),
-                      ],
+          if (columns.isEmpty)
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: pad),
+              child: Text(
+                'Esta máquina no tiene datos de turnos asignados.',
+                style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
+              ),
+            )
+          else
+            // Tabla a todo el ancho; si no entra, scroll horizontal.
+            LayoutBuilder(
+              builder: (context, c) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                // Igual que AppDataTable: ancho = el del contenido, nunca
+                // menos que la tarjeta; la columna del turno reparte lo que
+                // sobra.
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: c.maxWidth),
+                  child: IntrinsicWidth(
+                    child: Table(
+                    columnWidths: {
+                      0: const MaxColumnWidth(
+                        IntrinsicColumnWidth(),
+                        FlexColumnWidth(),
+                      ),
+                      for (var i = 0; i < columns.length; i++)
+                        i + 1: const IntrinsicColumnWidth(),
+                    },
+                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                    children: [
+                      TableRow(
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(pad, 8, 8, 8),
+                            child: Text('TURNO', style: head),
+                          ),
+                          for (var i = 0; i < columns.length; i++)
+                            _cell(
+                              columns[i].toUpperCase(),
+                              head,
+                              right: i == columns.length - 1 ? pad : 8,
+                            ),
+                        ],
+                      ),
+                      ...rows.values.map(row),
+                    ],
                     ),
-                    ...rows.map(row),
+                  ),
+                ),
+              ),
+            ),
+          if (extras.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad, 0, pad, 0),
+              child: Container(
+                padding: const EdgeInsets.only(top: 12),
+                margin: const EdgeInsets.only(top: 12),
+                decoration: const BoxDecoration(
+                  border: Border(top: BorderSide(color: AppColors.lineSoft)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < extras.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 8),
+                      ..._extra(extras[i]),
+                    ],
                   ],
                 ),
               ),
             ),
-          ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(pad, 0, pad, 0),
-            child: Container(
-              padding: const EdgeInsets.only(top: 12),
-              margin: const EdgeInsets.only(top: 12),
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: AppColors.lineSoft)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _kv(
-                    'Totales acumulados (mes)',
-                    '214,6 h · 196 480 m',
-                    AppColors.ink,
-                    FontWeight.w400,
-                  ),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: SizedBox(
-                      height: 8,
-                      child: Row(
-                        // stretch: sin esto la barra mide 0 px de alto
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            flex: availability,
-                            child: const ColoredBox(color: AppColors.run),
-                          ),
-                          Expanded(
-                            flex: 100 - availability,
-                            child: const ColoredBox(color: AppColors.pause),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _kv(
-                    'Disponibilidad del turno',
-                    '$availability %',
-                    AppColors.run,
-                    FontWeight.w600,
-                  ),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     );
+  }
+
+  /// "T1" -> "Turno 1"; "TOTAL" -> "Turno total"; el resto, tal cual.
+  static String _rowName(String raw) {
+    final m = RegExp(r'^T(\d)$').firstMatch(raw);
+    if (m != null) return 'Turno ${m.group(1)}';
+    if (raw.toUpperCase() == 'TOTAL') return 'Turno total';
+    return raw;
+  }
+
+  /// Un dato suelto bajo la tabla. Los porcentajes llevan además su barra.
+  static List<Widget> _extra(PlantField f) {
+    final label = cleanLabel(
+      f.name.replaceFirst('Turnos de hoy · ', '').replaceFirst('barra ', ''),
+    );
+    final pending = f.quality == 'pendiente';
+    final pct = f.unit == '%' ? f.number : null;
+    return [
+      if (pct != null) ...[
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: SizedBox(
+            height: 8,
+            child: Row(
+              // stretch: sin esto la barra mide 0 px de alto
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  flex: pct.round().clamp(0, 100).toInt(),
+                  child: const ColoredBox(color: AppColors.run),
+                ),
+                Expanded(
+                  flex: 100 - pct.round().clamp(0, 100).toInt(),
+                  child: const ColoredBox(color: AppColors.pause),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+      _kv(
+        label,
+        pending ? 'Pendiente' : f.valueText,
+        pct != null ? AppColors.run : AppColors.ink,
+        pct != null ? FontWeight.w600 : FontWeight.w400,
+      ),
+    ];
   }
 
   static Widget _cell(String text, TextStyle style, {double right = 8}) =>
@@ -215,6 +260,7 @@ class ShiftsTable extends StatelessWidget {
           style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
         ),
       ),
+      const SizedBox(width: 12),
       Text(
         v,
         style: AppText.mono(size: 12.5, color: color, weight: weight),
@@ -223,21 +269,26 @@ class ShiftsTable extends StatelessWidget {
   );
 }
 
+/// Una fila de la tabla (un turno o el total).
 class _ShiftRow {
+  _ShiftRow(this.name);
+
   final String name;
-  final String sub;
-  final String work;
-  final String pause;
-  final String prod;
-  final bool current;
-  final bool bold;
-  const _ShiftRow(
-    this.name,
-    this.sub,
-    this.work,
-    this.pause,
-    this.prod, {
-    this.current = false,
-    this.bold = false,
-  });
+
+  /// "06:00 – 14:00", o inicio y fin por separado.
+  final List<String> schedule = [];
+
+  /// El PLC marca este turno como el que está en curso.
+  bool current = false;
+
+  /// Columna -> campo.
+  final Map<String, PlantField> cells = {};
+
+  bool get isTotal => name.toLowerCase().contains('total');
+
+  String get sub {
+    final s = schedule.join(' – ');
+    if (!current) return s;
+    return s.isEmpty ? 'en curso' : '$s · en curso';
+  }
 }

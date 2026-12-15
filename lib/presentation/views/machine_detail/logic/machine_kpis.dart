@@ -1,102 +1,60 @@
-import '../../../../core/utils/format.dart';
-import '../../../../data/models/machine.dart';
+import '../../../../data/models/plant_models.dart';
+
+// Cómo se reparten en la pantalla de detalle los widgets que manda el
+// backend (`GET /planta/estado/{maquina}`, un grupo por "ID" de la hoja de
+// equivalencias). No se fija nada por máquina: se mira qué trae cada grupo.
+
+/// Recuadros de arriba ("RECUADRO 1 · Velocidad de salida · Valor actual").
+bool isKpiGroup(PlantGroup g) =>
+    g.fields.any((f) => f.name.startsWith('RECUADRO'));
+
+/// Gráficas (se dibujan con las lecturas guardadas, no con estos campos).
+bool isChartGroup(PlantGroup g) => g.name.startsWith('Gráfico');
+
+/// Filas de "Variables monitoreadas".
+bool isVariablesGroup(PlantGroup g) =>
+    g.fields.any((f) => f.name.startsWith('Variables monitoreadas'));
+
+/// Tabla de turnos: varios campos "tabla · fila · columna".
+bool isShiftTableGroup(PlantGroup g) =>
+    !isKpiGroup(g) &&
+    !isChartGroup(g) &&
+    !isVariablesGroup(g) &&
+    g.fields.where((f) => f.segments.length >= 3).length >= 3;
 
 class DetailKpi {
+  const DetailKpi(this.label, this.value, this.unit, this.sub);
+
   final String label;
   final String value;
   final String? unit;
   final String sub;
-  final bool subOk;
-  const DetailKpi(
-    this.label,
-    this.value,
-    this.unit,
-    this.sub, {
-    this.subOk = false,
-  });
 }
 
-/// Port de buildDetailKpis (utils/machineKpis.ts).
-List<DetailKpi> buildDetailKpis(Machine m) {
-  final running = m.status == MachineStatus.run;
-  final kpis = <DetailKpi>[];
+/// Un recuadro por cada grupo "RECUADRO n" de la máquina: el primer campo
+/// es el valor y los demás, el subtexto.
+List<DetailKpi> buildDetailKpis(PlantMachine m) => [
+  for (final g in m.groups)
+    if (isKpiGroup(g) && g.fields.isNotEmpty) _kpi(g),
+];
 
-  if (m.type == MachineType.integrado) {
-    final out = m.metric(MetricKey.velSalida)?.value ?? 0;
-    final feed = m.metric(MetricKey.velAlim)?.value ?? 0;
-    final prod = m.production;
-    kpis.addAll([
-      DetailKpi(
-        'Velocidad de salida',
-        formatNumber(out),
-        'm/min',
-        'Promedio del turno ${running ? formatNumber(out - 4) : 0} m/min',
-        subOk: running,
-      ),
-      DetailKpi(
-        'Velocidad de alimentación',
-        formatNumber(feed),
-        'm/min',
-        'Relación salida/alimentación ${feed != 0 ? formatNumber(out / feed, 2) : '—'}',
-      ),
-      DetailKpi(
-        'Metros producidos',
-        formatNumber((prod * 1.705).round()),
-        'm',
-        'Contador del día',
-      ),
-      DetailKpi(
-        'Producción turno 1',
-        formatNumber(prod),
-        'm',
-        running ? '3,6 h trabajo · 0,2 h pausa' : '1,2 h trabajo · 2,6 h pausa',
-      ),
-    ]);
-  } else {
-    final speed = m.metric(MetricKey.velMaquina)?.value ?? 0;
-    final feedMetric =
-        m.metric(MetricKey.velAlim) ?? m.metric(MetricKey.velBanda);
-    final stretch = m.metric(MetricKey.estiramiento);
-    kpis.addAll([
-      DetailKpi(
-        'Velocidad de máquina',
-        formatNumber(speed),
-        'm/min',
-        'Promedio del turno ${running ? formatNumber(speed - 3) : 0} m/min',
-        subOk: running,
-      ),
-      DetailKpi(
-        feedMetric?.key == MetricKey.velBanda
-            ? 'Velocidad banda enfr.'
-            : 'Velocidad de alimentación',
-        formatNumber(feedMetric?.value ?? 0),
-        'm/min',
-        'Lectura en tiempo real',
-      ),
-      DetailKpi(
-        'Estiramiento',
-        stretch != null ? formatNumber(stretch.value, 1) : '—',
-        null,
-        stretch != null
-            ? 'Relación vel. máquina / alimentación'
-            : 'No disponible en este equipo',
-      ),
-      DetailKpi(
-        'Horas de trabajo T1',
-        running ? '3,6' : '1,2',
-        'h',
-        running ? '0,2 h de pausa en el turno' : '2,6 h de pausa en el turno',
-      ),
-    ]);
+DetailKpi _kpi(PlantGroup g) {
+  final main = g.fields.first;
+  // Dato "No necesario" en la hoja de equivalencias: el recuadro se
+  // conserva, pero avisando de que este equipo no lo tiene.
+  if (main.notNeeded) {
+    return DetailKpi(g.title, '—', null, 'No disponible en este equipo');
   }
-
-  kpis.add(
-    DetailKpi(
-      'Horómetro',
-      formatNumber(m.horometro, 1),
-      'h',
-      'Acumulado de vida de máquina',
-    ),
+  final subs = <String>[];
+  for (final f in g.fields.skip(1)) {
+    if (f.notNeeded) continue;
+    subs.add(f.isInterface ? f.shortLabel : '${f.shortLabel} ${f.valueText}');
+  }
+  final unit = main.shownUnit;
+  return DetailKpi(
+    g.title,
+    main.number == null ? main.text : main.display,
+    unit.isEmpty ? null : unit,
+    subs.join(' · '),
   );
-  return kpis;
 }

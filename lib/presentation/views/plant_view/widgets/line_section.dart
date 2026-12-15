@@ -3,26 +3,21 @@ import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../core/utils/format.dart';
-import '../../../../data/models/machine.dart';
+import '../../../../data/models/plant_models.dart';
 import '../../../widgets/app_card.dart';
 import '../../../widgets/responsive_grid.dart';
 import 'machine_card.dart';
 
+/// Una línea de la planta con sus máquinas, en el orden del backend.
 class LineSection extends StatelessWidget {
-  const LineSection({
-    super.key,
-    required this.line,
-    required this.machines,
-    required this.tick,
-  });
+  const LineSection({super.key, required this.line});
 
-  final ProductionLine line;
-  final List<Machine> machines;
-  final int tick;
+  final PlantLine line;
 
   @override
   Widget build(BuildContext context) {
-    final production = machines.fold<double>(0, (s, m) => s + m.production);
+    final machines = line.machines;
+    final production = line.production;
     final loneLast = machines.length % 4 == 1;
     // grid-cols-1 · sm:grid-cols-2 · xl:grid-cols-4
     final columns = context.isXl ? 4 : (context.isSm ? 2 : 1);
@@ -54,7 +49,10 @@ class LineSection extends StatelessWidget {
                     children: [
                       const TextSpan(text: 'Producción turno: '),
                       TextSpan(
-                        text: '${formatNumber(production)} m',
+                        // Sin dato no se pone cero: "—".
+                        text: production == null
+                            ? '—'
+                            : '${formatNumber(production)} m',
                         style: AppText.mono(
                           size: 12.5,
                           weight: FontWeight.w600,
@@ -72,14 +70,7 @@ class LineSection extends StatelessWidget {
             gap: 12,
             // La máquina "sola" al final ocupa todo el ancho (col-span-2 / col-span-4).
             span: (i) => loneLast && i == machines.length - 1 ? columns : 1,
-            children: [
-              for (var i = 0; i < machines.length; i++)
-                MachineCard(
-                  machine: machines[i],
-                  tick: tick,
-                  seed: line.id * 10 + i,
-                ),
-            ],
+            children: [for (final m in machines) MachineCard(machine: m)],
           ),
         ],
       ),

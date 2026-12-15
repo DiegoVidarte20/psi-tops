@@ -15,7 +15,6 @@ import '../../../widgets/app_toast.dart';
 import '../../../widgets/field_label.dart';
 import '../../../widgets/text_link.dart';
 import '../logic/tag_groups.dart';
-import 'add_plc_sheet.dart';
 
 /// "Iniciar grabado": resumen, muestreo, nombre opcional y QUÉ se va a
 /// grabar de cada PLC (se puede quitar por grupo). Ventana centrada en web

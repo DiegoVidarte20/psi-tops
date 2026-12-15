@@ -1696,18 +1696,21 @@ class _Empty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s7 = plc.transport == PlcTransport.s7comm;
+    final enip = plc.transport == PlcTransport.ethernetip;
     final (icon, title, sub) = switch (plc.status) {
       PlcStatus.connected => (
         LucideIcons.listX,
         'El PLC está conectado pero no hay variables',
-        s7
+        enip
+            ? 'Revise la lista de variables del bloque (Editar).'
+            : s7
             ? 'Revise la lista s7_tags (Editar) y que el DB no tenga acceso optimizado.'
             : 'Revise que los DB tengan "Accesible desde HMI/OPC UA" marcado en TIA.',
       ),
       PlcStatus.connecting => (
         LucideIcons.loaderCircle,
         'Esperando datos del PLC…',
-        s7
+        s7 || enip
             ? 'Al conectar se leen las variables de la lista.'
             : 'Al conectar, el servidor descubre solo los DB y sus variables.',
       ),

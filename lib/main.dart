@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'core/state/plant_controller.dart';
 import 'core/state/plc_controller.dart';
 import 'core/state/recording_controller.dart';
 import 'core/theme/app_theme.dart';
@@ -40,8 +41,13 @@ class _MyAppState extends State<MyApp> {
     machineOf: (id) => _plc.plc(id)?.machineName ?? id,
   );
 
+  // Estado de planta (líneas, máquinas y su estado) que calcula el backend:
+  // lo usan "Vista de planta" y la lista de máquinas del sidebar.
+  late final _plant = PlantController(api: _plc.api)..start();
+
   @override
   void dispose() {
+    _plant.dispose();
     _plc.dispose();
     _rec.dispose();
     super.dispose();
@@ -53,7 +59,10 @@ class _MyAppState extends State<MyApp> {
       scaffoldMessengerKey: AppToast.messengerKey,
       builder: (context, child) => PlcScope(
         controller: _plc,
-        child: RecordingScope(controller: _rec, child: child!),
+        child: RecordingScope(
+          controller: _rec,
+          child: PlantScope(controller: _plant, child: child!),
+        ),
       ),
       title: 'Monitoreo de producción · Planta Tops',
       debugShowCheckedModeBanner: false,
@@ -66,7 +75,7 @@ class _MyAppState extends State<MyApp> {
         GlobalCupertinoLocalizations.delegate,
       ],
       onGenerateRoute: AppRoutes.generateRoute,
-      // Evita que una URL profunda (ej. /maquina/integrado-2a) apile '/', '/maquina', ...
+      // Evita que una URL profunda (ej. /maquina/I2A) apile '/', '/maquina', ...
       onGenerateInitialRoutes: (name) => [
         AppRoutes.generateRoute(RouteSettings(name: name)),
       ],

@@ -267,6 +267,45 @@ void main() {
         'slot': 1,
         's7_tags': 'temperatura;DB1;0;REAL',
       });
+      // Gateway PROFIBUS DP ↔ EtherNet/IP: lista del bloque y opciones.
+      const enip = PlcRequest(
+        host: '172.16.50.30',
+        transport: PlcTransport.ethernetip,
+        enipTags: 'estado;IN;0;UINT\nvel;IN;2;UINT;0.1',
+        enip: {'modo': 'explicito', 'entrada': 100, 'salida': 150},
+      );
+      expect(enip.toCreateJson(), {
+        'host': '172.16.50.30',
+        'transporte': 'ethernetip',
+        'enip_tags': 'estado;IN;0;UINT\nvel;IN;2;UINT;0.1',
+        'enip': {'modo': 'explicito', 'entrada': 100, 'salida': 150},
+      });
+    });
+
+    test('PLC por EtherNet/IP: transporte, lista y opciones de GET /plcs', () {
+      final p = PlcInfo.fromJson({
+        'plc_id': '172.16.50.30',
+        'host': '172.16.50.30',
+        'transporte': 'ethernetip',
+        'endpoint': 'enip://172.16.50.30:44818',
+        'enip_tags': 'estado;IN;0;UINT',
+        'enip': {'modo': 'implicito', 'tam_entrada': 8},
+      });
+      expect(p.transport, PlcTransport.ethernetip);
+      expect(p.transport!.label, 'EtherNet/IP');
+      expect(p.port, 44818);
+      expect(p.enipTags, 'estado;IN;0;UINT');
+      expect(p.enip['modo'], 'implicito');
+      // Un snapshot del WebSocket (sin esos campos) no los borra.
+      final merged = p.merge(const PlcInfo(id: '172.16.50.30'));
+      expect(merged.enipTags, 'estado;IN;0;UINT');
+      expect(merged.enip['tam_entrada'], 8);
+      // Sin `transporte`, sale del esquema del endpoint.
+      expect(
+        PlcInfo.fromJson({'plc_id': 'x', 'endpoint': 'enip://1.2.3.4:44818'})
+            .transport,
+        PlcTransport.ethernetip,
+      );
     });
 
     test('mensajes de error de FastAPI', () {

@@ -11,6 +11,7 @@ import '../../../widgets/app_button.dart';
 import '../../../widgets/app_toast.dart';
 import '../../../widgets/field_label.dart';
 import '../../../widgets/text_link.dart';
+import 'enip_panel.dart';
 import 's7_import_panel.dart';
 
 /// Abre el formulario "Agregar PLC" (o "Editar PLC" con [edit]) como ventana
@@ -46,6 +47,11 @@ Future<String?> showPlcForm(BuildContext context, {PlcInfo? edit}) {
 ///
 /// Flujo: IP -> Identificar (sugiere OPC UA o S7comm) -> datos del transporte
 /// -> Agregar (`POST /plcs`) o Guardar (`PUT /plcs/{id}`).
+///
+/// Con EtherNet/IP (S7-300 por PROFIBUS detrás de un gateway) la IP es la
+/// del gateway, Identificar le pregunta a él, y si se elige un PLC del
+/// modelo de planta el alta va por `/planta/plcs` para que quede enlazado
+/// con sus máquinas.
 class PlcForm extends StatefulWidget {
   const PlcForm({super.key, required this.controller, this.edit});
 
@@ -76,6 +82,10 @@ class _PlcFormState extends State<PlcForm> {
   IdentifyResult? _ident;
   String? _identError;
 
+  /// Respuesta del gateway EtherNet/IP a "Identificar".
+  Map<String, dynamic>? _enipIdent;
+  EnipSelection _enip = EnipSelection.empty;
+
   late S7Selection _s7 = widget.edit != null
       ? S7Selection.keep
       : S7Selection.empty;
@@ -85,6 +95,7 @@ class _PlcFormState extends State<PlcForm> {
 
   bool get _editing => widget.edit != null;
   bool get _isS7 => _transport == PlcTransport.s7comm;
+  bool get _isEnip => _transport == PlcTransport.ethernetip;
 
   @override
   void dispose() {
@@ -99,8 +110,13 @@ class _PlcFormState extends State<PlcForm> {
   /// Qué falta para poder guardar (null = listo).
   String? get _missing {
     final host = _host.text.trim();
-    if (host.isEmpty) return 'Escriba la dirección IP del PLC';
+    if (host.isEmpty) {
+      return _isEnip
+          ? 'Escriba la dirección IP del gateway'
+          : 'Escriba la dirección IP del PLC';
+    }
     if (host.contains(' ')) return 'La dirección no puede tener espacios';
+    if (_isEnip) return _enip.problem;
     if (_isS7) {
       final rack = _intOf(_rack);
       final slot = _intOf(_slot);
@@ -126,8 +142,15 @@ class _PlcFormState extends State<PlcForm> {
       _identifying = true;
       _identError = null;
       _ident = null;
+      _enipIdent = null;
     });
     try {
+      if (_isEnip) {
+        // El que responde es el gateway, no la CPU.
+        final r = await widget.controller.api.enipIdentify(host);
+        if (mounted) setState(() => _enipIdent = r);
+        return;
+      }
       final r = await widget.controller.api.identify(
         host,
         rack: _intOf(_rack) ?? 0,
@@ -158,6 +181,8 @@ class _PlcFormState extends State<PlcForm> {
       s7Tags: _isS7 ? _s7.s7Tags : '',
       user: _user.text,
       password: _pass.text,
+      enipTags: _isEnip ? _enip.tags : '',
+      enip: _isEnip ? _enip.options : const {},
     );
     setState(() {
       _saving = true;
@@ -173,7 +198,11 @@ class _PlcFormState extends State<PlcForm> {
           description: '${widget.edit!.displayName} · reconectando…',
         );
       } else {
-        final r = await widget.controller.addPlc(req);
+        // Un PLC del modelo de planta se da de alta por el modelo, para
+        // que quede enlazado con sus máquinas.
+        final r = _isEnip && _enip.plantPlc.isNotEmpty
+            ? await widget.controller.addPlantPlc(_enip.plantPlc, req)
+            : await widget.controller.addPlc(req);
         id = r.plcId;
         AppToast.successGlobal(
           'PLC agregado',
@@ -209,7 +238,7 @@ class _PlcFormState extends State<PlcForm> {
                 Text(
                   _editing
                       ? widget.edit!.displayName
-                      : 'Siemens S7-1500 · S7-1200 · S7-300/400 · OPC UA o S7comm',
+                      : 'Siemens S7-1500 · S7-1200 · S7-300/400 · OPC UA, S7comm o EtherNet/IP',
                   style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
                 ),
               ],
@@ -227,8 +256,10 @@ class _PlcFormState extends State<PlcForm> {
     final hostRow = _IdentifyRow(
       host: _host,
       busy: _identifying,
+      gateway: _isEnip,
       onChanged: () => setState(() {
         _ident = null;
+        _enipIdent = null;
         _identError = null;
       }),
       onIdentify: _identify,
@@ -238,9 +269,13 @@ class _PlcFormState extends State<PlcForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         hostRow,
-        if (_ident != null) ...[
+        if (_ident != null && !_isEnip) ...[
           const SizedBox(height: 10),
           _IdentifyCard(result: _ident!),
+        ],
+        if (_enipIdent != null && _isEnip) ...[
+          const SizedBox(height: 10),
+          _GatewayCard(_enipIdent!),
         ],
         if (_identError != null) ...[
           const SizedBox(height: 8),
@@ -254,7 +289,9 @@ class _PlcFormState extends State<PlcForm> {
         ),
         const SizedBox(height: 6),
         Text(
-          _isS7
+          _isEnip
+              ? 'S7-300 por PROFIBUS detrás de un gateway PROFIBUS DP ↔ EtherNet/IP. Por ahí no llegan variables con nombre sino el bloque de bytes que el PLC intercambia con el gateway: lo que no esté en ese bloque no se puede leer.'
+              : _isS7
               ? 'S7-1200 sin OPC UA, S7-300/400. En TIA: "Permitir acceso PUT/GET" en la CPU y DB sin "Acceso optimizado". Puerto 102 fijo.'
               : 'S7-1500, o S7-1200 con FW ≥ 4.4 y servidor OPC UA activado. El servidor descubre los DB y sus variables solo.',
           style: AppText.sans(size: 12, color: AppColors.inkMuted, height: 1.4),
@@ -267,7 +304,16 @@ class _PlcFormState extends State<PlcForm> {
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 16),
-        if (_isS7) ...[
+        if (_isEnip)
+          EnipPanel(
+            api: widget.controller.api,
+            host: () => _host.text.trim(),
+            initialTags: widget.edit?.enipTags ?? '',
+            initialOptions: widget.edit?.enip ?? const {},
+            linkable: !_editing,
+            onChanged: (s) => setState(() => _enip = s),
+          )
+        else if (_isS7) ...[
           Row(
             children: [
               Expanded(
@@ -418,10 +464,14 @@ class _IdentifyRow extends StatelessWidget {
     required this.busy,
     required this.onChanged,
     required this.onIdentify,
+    this.gateway = false,
   });
 
   final TextEditingController host;
   final bool busy;
+
+  /// EtherNet/IP: la IP es la del gateway y es él quien responde.
+  final bool gateway;
   final VoidCallback onChanged;
   final VoidCallback onIdentify;
 
@@ -445,7 +495,7 @@ class _IdentifyRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const FieldLabel('Dirección IP del PLC'),
+        FieldLabel(gateway ? 'Dirección IP del gateway' : 'Dirección IP del PLC'),
         if (context.isSm)
           Row(
             children: [
@@ -461,7 +511,9 @@ class _IdentifyRow extends StatelessWidget {
         ],
         const SizedBox(height: 6),
         Text(
-          'Identificar pregunta a la CPU qué modelo es y por dónde conectarse.',
+          gateway
+              ? 'Identificar pregunta al gateway qué equipo es (puerto 44818).'
+              : 'Identificar pregunta a la CPU qué modelo es y por dónde conectarse.',
           style: AppText.sans(size: 12, color: AppColors.inkMuted),
         ),
       ],
@@ -571,7 +623,54 @@ class _IdentifyCard extends StatelessWidget {
   }
 }
 
-/// Selector OPC UA (4840) / S7comm (102).
+/// Lo que respondió el gateway EtherNet/IP a "Identificar".
+class _GatewayCard extends StatelessWidget {
+  const _GatewayCard(this.ident);
+
+  final Map<String, dynamic> ident;
+
+  @override
+  Widget build(BuildContext context) {
+    final product = '${ident['producto'] ?? ''}'.trim();
+    final details = [
+      if (ident['revision'] != null) 'revisión ${ident['revision']}',
+      if (ident['serie'] != null) 'serie ${ident['serie']}',
+    ].join(' · ');
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.primarySoft,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(LucideIcons.cpu, size: 16, color: AppColors.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  product.isEmpty ? 'El gateway responde' : product,
+                  style: AppText.sans(size: 14, weight: FontWeight.w600),
+                ),
+                if (details.isNotEmpty)
+                  Text(
+                    details,
+                    style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Selector OPC UA (4840) / S7comm (102) / EtherNet/IP (44818).
 class TransportToggle extends StatelessWidget {
   const TransportToggle({
     super.key,

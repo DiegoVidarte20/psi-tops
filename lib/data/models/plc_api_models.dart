@@ -70,15 +70,28 @@ List<String> _strings(Object? v) {
 // Transporte
 // ---------------------------------------------------------------------------
 
-enum PlcTransport { opcua, s7comm }
+/// `ethernetip`: un equipo detrás de un gateway PROFIBUS DP ↔ EtherNet/IP
+/// (los S7-300 por PROFIBUS). Ver docs/ETHERNETIP.md del backend.
+enum PlcTransport { opcua, s7comm, ethernetip }
 
 extension PlcTransportX on PlcTransport {
-  String get apiValue => name; // "opcua" | "s7comm"
-  String get label => this == PlcTransport.opcua ? 'OPC UA' : 'S7comm';
-  int get defaultPort => this == PlcTransport.opcua ? 4840 : 102;
+  String get apiValue => name; // "opcua" | "s7comm" | "ethernetip"
+  String get label => switch (this) {
+    PlcTransport.opcua => 'OPC UA',
+    PlcTransport.s7comm => 'S7comm',
+    PlcTransport.ethernetip => 'EtherNet/IP',
+  };
+  int get defaultPort => switch (this) {
+    PlcTransport.opcua => 4840,
+    PlcTransport.s7comm => 102,
+    PlcTransport.ethernetip => 44818,
+  };
 
   static PlcTransport? parse(Object? v) {
     final s = (v ?? '').toString().toLowerCase();
+    if (s.contains('enip') || s.contains('ethernet') || s == 'eip') {
+      return PlcTransport.ethernetip;
+    }
     if (s.contains('s7')) return PlcTransport.s7comm;
     if (s.contains('opc')) return PlcTransport.opcua;
     return null;
@@ -126,7 +139,15 @@ class PlcInfo {
     this.origin,
     this.samplingMs,
     this.publishingMs,
+    this.enipTags = '',
+    this.enip = const {},
   });
+
+  /// Solo EtherNet/IP: la lista `nombre;IN|OUT;offset;TIPO[;factor]` y las
+  /// opciones del gateway (modo, instancias, tamaños…), como las guarda la
+  /// API. Vacíos en los demás transportes.
+  final String enipTags;
+  final Map<String, dynamic> enip;
 
   final String id;
   final String? host;
@@ -239,6 +260,10 @@ class PlcInfo {
       origin: _str(json, const ['origen', 'origin']),
       samplingMs: _int(json, const ['sampling_interval_ms']),
       publishingMs: _int(json, const ['publishing_interval_ms']),
+      enipTags: _str(json, const ['enip_tags']) ?? '',
+      enip: json['enip'] is Map
+          ? Map<String, dynamic>.from(json['enip'] as Map)
+          : const {},
     );
   }
 
@@ -264,6 +289,8 @@ class PlcInfo {
     origin: o.origin ?? origin,
     samplingMs: o.samplingMs ?? samplingMs,
     publishingMs: o.publishingMs ?? publishingMs,
+    enipTags: o.enipTags.isNotEmpty ? o.enipTags : enipTags,
+    enip: o.enip.isNotEmpty ? o.enip : enip,
   );
 
   PlcInfo withStatus(PlcStatus s) => PlcInfo(
@@ -287,6 +314,8 @@ class PlcInfo {
     origin: origin,
     samplingMs: samplingMs,
     publishingMs: publishingMs,
+    enipTags: enipTags,
+    enip: enip,
   );
 
   /// Datos fijos del PLC para guardarlos en el dispositivo (sin estado: al
@@ -774,6 +803,8 @@ class PlcRequest {
     this.s7Tags = '',
     this.user = '',
     this.password = '',
+    this.enipTags = '',
+    this.enip = const {},
   });
 
   final String host;
@@ -786,33 +817,92 @@ class PlcRequest {
   final String user;
   final String password;
 
+  /// Solo EtherNet/IP: lista `nombre;IN|OUT;offset;TIPO[;factor]` y las
+  /// opciones del gateway (`modo`, `entrada`, `salida`, `tam_entrada`…).
+  final String enipTags;
+  final Map<String, dynamic> enip;
+
   bool get isS7 => transport == PlcTransport.s7comm;
+  bool get isEnip => transport == PlcTransport.ethernetip;
+  bool get isOpc => transport == PlcTransport.opcua;
 
   /// Cuerpo de `POST /plcs` (NuevoPlc).
   Map<String, dynamic> toCreateJson() => {
     'host': host.trim(),
     'transporte': transport.apiValue,
-    if (!isS7) 'puerto': port ?? 4840,
+    if (isOpc) 'puerto': port ?? 4840,
     if (name.trim().isNotEmpty) 'nombre': name.trim(),
     if (isS7) 'rack': rack ?? 0,
     if (isS7) 'slot': slot ?? 1,
     if (isS7) 's7_tags': s7Tags.trim(),
-    if (!isS7 && user.trim().isNotEmpty) 'usuario': user.trim(),
-    if (!isS7 && password.isNotEmpty) 'password': password,
+    if (isOpc && user.trim().isNotEmpty) 'usuario': user.trim(),
+    if (isOpc && password.isNotEmpty) 'password': password,
+    if (isEnip) 'enip_tags': enipTags.trim(),
+    if (isEnip) 'enip': enip,
   };
 
   /// Cuerpo de `PUT /plcs/{id}` (CambioPlc): lo que no se manda no cambia.
   Map<String, dynamic> toUpdateJson() => {
     'host': host.trim(),
     'transporte': transport.apiValue,
-    if (!isS7) 'puerto': port ?? 4840,
+    if (isOpc) 'puerto': port ?? 4840,
     if (name.trim().isNotEmpty) 'nombre': name.trim(),
     if (isS7) 'rack': rack ?? 0,
     if (isS7) 'slot': slot ?? 1,
     if (isS7 && s7Tags.trim().isNotEmpty) 's7_tags': s7Tags.trim(),
-    if (!isS7 && user.trim().isNotEmpty) 'usuario': user.trim(),
-    if (!isS7 && password.isNotEmpty) 'password': password,
+    if (isOpc && user.trim().isNotEmpty) 'usuario': user.trim(),
+    if (isOpc && password.isNotEmpty) 'password': password,
+    if (isEnip && enipTags.trim().isNotEmpty) 'enip_tags': enipTags.trim(),
+    if (isEnip && enip.isNotEmpty) 'enip': enip,
   };
+}
+
+/// Un PLC lógico del modelo de planta (`GET /planta/plcs`): el PLC de una o
+/// varias máquinas, esté o no dado de alta todavía en el backend.
+class PlantPlc {
+  const PlantPlc({
+    required this.name,
+    this.model = '',
+    this.network = '',
+    this.host = '',
+    this.plcId = '',
+    this.registered = false,
+    this.machines = const [],
+  });
+
+  /// Nombre en el modelo ("R3A-PLC").
+  final String name;
+
+  /// "S7-300", "S7-1200"…
+  final String model;
+
+  /// Cómo cuelga de la red según TIA ("Subnet: PROFIBUS_1 · Address: 10").
+  final String network;
+  final String host;
+  final String plcId;
+
+  /// Ya está dado de alta en el backend.
+  final bool registered;
+
+  /// Códigos de las máquinas que lee ("R3A", "R3B").
+  final List<String> machines;
+
+  /// "R3A-PLC · S7-300 · R3A, R3B".
+  String get label => [
+    name,
+    if (model.isNotEmpty) model,
+    if (machines.isNotEmpty) machines.join(', '),
+  ].join(' · ');
+
+  factory PlantPlc.fromJson(Map json) => PlantPlc(
+    name: _str(json, const ['nombre']) ?? '',
+    model: _str(json, const ['modelo']) ?? '',
+    network: _str(json, const ['red']) ?? '',
+    host: _str(json, const ['host']) ?? '',
+    plcId: _str(json, const ['plc_id']) ?? '',
+    registered: _bool(json, const ['dado_de_alta']) ?? false,
+    machines: _strings(json['maquinas']),
+  );
 }
 
 class AddPlcResult {
@@ -931,11 +1021,20 @@ class HistorianStatus {
     this.nonNumeric = 0,
     this.lastInsert,
     this.error,
+    this.autoRecording = false,
+    this.autoTags = 0,
   });
 
   final bool active;
   final int? userId;
   final int? shiftId;
+
+  /// Capa automática (backend 1.6): las variables del modelo de planta se
+  /// guardan solas, sin iniciar un grabado. true = está guardando ahora.
+  final bool autoRecording;
+
+  /// Variables del modelo que guarda la capa automática.
+  final int autoTags;
 
   /// "cambios" o "muestreo".
   final String mode;
@@ -953,7 +1052,13 @@ class HistorianStatus {
 
   factory HistorianStatus.fromJson(Map json) {
     final tags = json['tags'];
+    final auto = json['automatico'];
+    final a = auto is Map ? auto : const <String, dynamic>{};
     return HistorianStatus(
+      autoRecording:
+          (_bool(a, const ['activo']) ?? false) &&
+          (_bool(a, const ['grabando']) ?? false),
+      autoTags: _int(a, const ['num_tags']) ?? 0,
       active: _bool(json, const ['activo']) ?? false,
       userId: _int(json, const ['id_usuario']),
       shiftId: _int(json, const ['id_turnos']),
@@ -1023,6 +1128,36 @@ class ShiftInfo {
     end: _date(json, const ['fin']),
     state: _str(json, const ['estado']),
     readings: _int(json, const ['lecturas']) ?? 0,
+  );
+}
+
+/// Un usuario de la tabla `Usuarios` (`GET /usuarios`).
+class UserInfo {
+  const UserInfo({
+    required this.id,
+    this.name = '',
+    this.email = '',
+    this.role = '',
+    this.lastAccess,
+    this.active = true,
+  });
+
+  final int id;
+  final String name;
+  final String email;
+
+  /// "admin" | "supervisor" | "operador".
+  final String role;
+  final DateTime? lastAccess;
+  final bool active;
+
+  factory UserInfo.fromJson(Map json) => UserInfo(
+    id: _int(json, const ['id']) ?? 0,
+    name: _str(json, const ['nombre']) ?? '',
+    email: _str(json, const ['correo']) ?? '',
+    role: _str(json, const ['rol']) ?? '',
+    lastAccess: _date(json, const ['ultimo_acceso']),
+    active: _bool(json, const ['estado']) ?? true,
   );
 }
 

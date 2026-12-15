@@ -5,7 +5,6 @@ import '../../../../core/state/recording_controller.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../core/utils/format.dart';
-import '../../../../core/utils/time.dart';
 import '../../../../data/api/api_exception.dart';
 import '../../../widgets/app_toast.dart';
 import 'plc_detail.dart';
@@ -81,6 +80,11 @@ class RecordingCard extends StatelessWidget {
                 ? 'Marque las variables que quiere grabar'
                 : '${_vars(n)} ${n == 1 ? 'lista' : 'listas'} · ${rec.plcCount} PLC',
           ];
+    // El servidor guarda solo las variables del modelo de planta, se grabe
+    // o no desde aquí.
+    if (rec.autoTags > 0) {
+      lines.add('Automático: ${_vars(rec.autoTags)} del modelo de planta');
+    }
     // Problema que impide grabar o que llegó del historizador.
     final problem = !rec.dbReady
         ? 'Base de datos sin conexión'

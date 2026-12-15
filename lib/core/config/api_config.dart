@@ -11,7 +11,7 @@ class ApiConfig {
 
   static const baseUrl = String.fromEnvironment(
     'API_BASE',
-    defaultValue: 'http://161.132.235.184:8000',
+    defaultValue: 'http://172.16.50.2:8000',
   );
 
   /// Vacío = no se manda X-API-Key (hoy la API la tiene desactivada).

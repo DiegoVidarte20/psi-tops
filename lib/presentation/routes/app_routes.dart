@@ -14,7 +14,8 @@ class AppRoutes {
   static const database = '/base-datos';
   static const connection = '/conexion';
 
-  static const defaultMachineId = 'integrado-1a';
+  /// Código de máquina del backend (los del modelo de planta: I1A, R3B…).
+  static const defaultMachineId = 'I1A';
 
   static String machine(String id) => '$machineDetail/$id';
 

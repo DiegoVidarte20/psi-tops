@@ -8,27 +8,42 @@ import '../logic/machine_series.dart';
 import 'chart_helpers.dart';
 
 /// "Estado de máquina · encendido / apagado" + selector de rango.
+/// Se dibuja con los cambios guardados de `estado_maquina`; los ratos sin
+/// lecturas quedan en blanco (no se supone ni marcha ni parada).
 class StatusTimelineChart extends StatelessWidget {
   const StatusTimelineChart({
     super.key,
     required this.series,
     required this.range,
     required this.onRange,
+    required this.runValue,
+    required this.hasVariable,
+    this.error,
   });
 
-  final DetailSeries series;
+  /// null = todavía consultando.
+  final DetailSeries? series;
   final RangeKey range;
   final ValueChanged<RangeKey> onRange;
+
+  /// Valor de ESTADO_MAQUINA que significa EN MARCHA.
+  final double runValue;
+
+  /// false = la máquina no tiene estado de PLC asignado.
+  final bool hasVariable;
+  final String? error;
 
   static const _leftReserved = 36.0;
 
   @override
   Widget build(BuildContext context) {
-    final stop = series.stop;
-    final spots = [
-      for (var i = 0; i < series.points.length; i++)
-        FlSpot(i.toDouble(), series.points[i].on.toDouble()),
-    ];
+    final s = series;
+    final placeholder = chartPlaceholder(
+      hasVariable: hasVariable,
+      series: s,
+      empty: s == null || s.state.isEmpty,
+      error: error,
+    );
 
     return AppCard(
       padding: EdgeInsets.all(context.isSm ? 18 : 16),
@@ -62,80 +77,75 @@ class StatusTimelineChart extends StatelessWidget {
           const SizedBox(height: 12),
           SizedBox(
             height: 130,
-            child: Stack(
-              children: [
-                LineChart(
-                  duration: Duration.zero,
-                  LineChartData(
-                    minX: 0,
-                    maxX: (series.points.length - 1).toDouble(),
-                    minY: 0,
-                    maxY: 1.12,
-                    clipData: const FlClipData.all(),
-                    borderData: FlBorderData(show: false),
-                    gridData: horizontalGrid(interval: 1),
-                    lineTouchData: const LineTouchData(enabled: false),
-                    titlesData: chartTitles(
-                      points: series.points,
-                      ticks: series.tickIndexes,
-                      leftReserved: _leftReserved,
-                      leftInterval: 1,
-                      leftLabel: (v) => v == 0
-                          ? 'OFF'
-                          : v == 1
-                          ? 'ON'
-                          : '',
-                    ),
-                    rangeAnnotations: stopAnnotation(stop),
-                    lineBarsData: [
-                      LineChartBarData(
-                        spots: spots,
-                        isStepLineChart: true,
-                        lineChartStepData: const LineChartStepData(
-                          stepDirection: LineChartStepData.stepDirectionForward,
-                        ),
-                        color: AppColors.run,
-                        barWidth: 2,
-                        dotData: const FlDotData(show: false),
-                        belowBarData: BarAreaData(
-                          show: true,
-                          color: AppColors.runSoft,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (stop != null)
-                  Positioned.fill(
-                    child: Padding(
-                      padding: const EdgeInsets.only(
-                        left: _leftReserved,
-                        bottom: 24,
-                      ),
-                      child: Align(
-                        alignment: Alignment(
-                          ((stop.fromIndex + stop.toIndex) /
-                                      2 /
-                                      (series.points.length - 1)) *
-                                  2 -
-                              1,
-                          -1,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            'parada ${stop.minutes} min',
-                            style: AppText.sans(
-                              size: 11,
-                              color: AppColors.stop,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+            child: placeholder != null || s == null
+                ? ChartEmpty(placeholder ?? '')
+                : _chart(s),
+          ),
+          if (placeholder == null && s != null && s.state.hasGaps) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Los tramos en blanco son ratos sin lecturas (PLC o servidor '
+              'sin comunicación).',
+              style: AppText.sans(size: 12, color: AppColors.inkMuted),
             ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _chart(DetailSeries s) {
+    final maxX = s.minutes;
+    final spots = <FlSpot>[];
+    // Estado vigente (1 = en marcha, 0 = detenida); null = sin lecturas.
+    double? current;
+    for (final p in s.state.points) {
+      final x = p.x.clamp(0, maxX).toDouble();
+      final y = p.y;
+      if (y == null) {
+        // Hueco: el estado llega hasta aquí y la línea se corta.
+        if (current != null) spots.add(FlSpot(x, current));
+        spots.add(FlSpot.nullSpot);
+        current = null;
+      } else {
+        current = y == runValue ? 1.0 : 0.0;
+        spots.add(FlSpot(x, current));
+      }
+    }
+    // El último estado conocido se mantiene hasta el borde derecho.
+    if (current != null) spots.add(FlSpot(maxX, current));
+    return LineChart(
+      duration: Duration.zero,
+      LineChartData(
+        minX: 0,
+        maxX: maxX,
+        minY: 0,
+        maxY: 1.12,
+        clipData: const FlClipData.all(),
+        borderData: FlBorderData(show: false),
+        gridData: horizontalGrid(interval: 1),
+        lineTouchData: const LineTouchData(enabled: false),
+        titlesData: timeTitles(
+          series: s,
+          leftReserved: _leftReserved,
+          leftInterval: 1,
+          leftLabel: (v) => v == 0
+              ? 'OFF'
+              : v == 1
+              ? 'ON'
+              : '',
+        ),
+        lineBarsData: [
+          LineChartBarData(
+            spots: spots,
+            isStepLineChart: true,
+            lineChartStepData: const LineChartStepData(
+              stepDirection: LineChartStepData.stepDirectionForward,
+            ),
+            color: AppColors.run,
+            barWidth: 2,
+            dotData: const FlDotData(show: false),
+            belowBarData: BarAreaData(show: true, color: AppColors.runSoft),
           ),
         ],
       ),

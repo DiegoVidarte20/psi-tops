@@ -2,21 +2,32 @@ import 'package:flutter/material.dart';
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
-import '../../../../data/mock/variables_data.dart';
-import '../../../../data/models/machine.dart';
+import '../../../../data/models/plant_models.dart';
 import '../../../widgets/app_card.dart';
+import '../logic/machine_kpis.dart';
 
-/// "Variables monitoreadas" (tags del DB_DATA del PLC).
+/// "Variables monitoreadas": las que la máquina tiene asignadas en el modelo
+/// de planta, con su valor actual y el tag del PLC de donde salen.
 class MonitoredVariables extends StatelessWidget {
   const MonitoredVariables({super.key, required this.machine});
 
-  final Machine machine;
+  final PlantMachine machine;
 
   @override
   Widget build(BuildContext context) {
-    final vars = machine.type == MachineType.integrado
-        ? integradoVariables
-        : rompedoraVariables;
+    // (nombre de la fila, campo). Las "No necesario" no se listan.
+    final vars = <(String, PlantField)>[
+      for (final g in machine.groups)
+        if (isVariablesGroup(g))
+          for (final f in g.fields)
+            if (!f.notNeeded && !f.isInterface) (g.title, f),
+    ];
+    final origin = machine.plc.isEmpty
+        ? 'Sin PLC asignado'
+        : (machine.plcId.isEmpty
+              ? machine.plc
+              : '${machine.plc} · ${machine.plcId}');
+
     return AppCard(
       padding: EdgeInsets.all(context.isSm ? 18 : 16),
       child: Column(
@@ -27,34 +38,54 @@ class MonitoredVariables extends StatelessWidget {
             style: AppText.sans(size: 15, weight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
-          for (final v in vars)
+          if (vars.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                'Esta máquina no tiene variables de PLC asignadas.',
+                style: AppText.sans(size: 12.5, color: AppColors.inkMuted),
+              ),
+            ),
+          for (final (name, f) in vars)
             Container(
               padding: const EdgeInsets.symmetric(vertical: 8),
               decoration: const BoxDecoration(
                 border: Border(bottom: BorderSide(color: AppColors.lineSoft)),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(v.name, style: AppText.sans(size: 12.5)),
-                  ),
-                  const SizedBox(width: 16),
-                  Flexible(
-                    child: Text(
-                      v.tag,
-                      textAlign: TextAlign.right,
-                      style: AppText.mono(
-                        size: 11.5,
-                        color: AppColors.inkMuted,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Expanded(
+                        child: Text(name, style: AppText.sans(size: 12.5)),
                       ),
-                    ),
+                      const SizedBox(width: 12),
+                      Text(
+                        f.valueText,
+                        softWrap: false,
+                        style: AppText.mono(
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
+                  if (f.tags.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      f.tags.join('  ·  '),
+                      style: AppText.mono(size: 11, color: AppColors.inkMuted),
+                    ),
+                  ],
                 ],
               ),
             ),
           const SizedBox(height: 12),
           Text(
-            'Origen: ${machine.plc} · lectura 1 s · retención 5 años',
+            'Origen: $origin',
             style: AppText.sans(size: 12, color: AppColors.inkMuted),
           ),
         ],

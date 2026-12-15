@@ -1,12 +1,25 @@
 import 'package:flutter/material.dart';
+import '../../core/state/plant_controller.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text.dart';
-import '../../data/mock/machines_data.dart';
-import '../../data/models/machine.dart';
+import '../../data/models/plant_models.dart';
 import '../routes/app_routes.dart';
 import 'nav_hover_tile.dart';
 
+/// Una fila de la lista: id de la ruta de detalle, nombre y color del punto.
+class _NavEntry {
+  const _NavEntry(this.id, this.name, this.dot);
+
+  final String id;
+  final String name;
+  final Color dot;
+}
+
 /// Lista de máquinas que aparece en el sidebar dentro de "Detalle de máquina".
+///
+/// Las máquinas y su estado (color del punto) salen del estado de planta del
+/// backend; el id de cada una es su código ("I1A"). Mientras no haya llegado
+/// no se lista ninguna: no hay máquinas ni estados en duro.
 class MachineNavList extends StatelessWidget {
   const MachineNavList({
     super.key,
@@ -19,23 +32,28 @@ class MachineNavList extends StatelessWidget {
   final void Function(String route) onNavigate;
   final bool scrollable;
 
-  static Color _dot(MachineStatus s) => switch (s) {
-    MachineStatus.run => AppColors.runBright,
-    MachineStatus.pause => AppColors.pause,
-    MachineStatus.stop => AppColors.stopDot,
-    MachineStatus.offline => Colors.white.withValues(alpha: 0.4),
+  static Color _dot(PlantStatus s) => switch (s) {
+    PlantStatus.run => AppColors.runBright,
+    PlantStatus.stop => AppColors.stopDot,
+    PlantStatus.offline => Colors.white.withValues(alpha: 0.4),
+    PlantStatus.noSource => Colors.white.withValues(alpha: 0.2),
   };
 
   @override
   Widget build(BuildContext context) {
-    final ordered = [
-      ...machines.where((m) => m.type == MachineType.integrado),
-      ...machines.where((m) => m.type == MachineType.rompedora),
+    final live = PlantScope.maybeOf(context)?.state?.allMachines ?? const [];
+
+    // Integrados primero y luego rompedoras, como en el diseño.
+    final ordered = <_NavEntry>[
+      for (final m in live.where((m) => !m.isBreaker))
+        _NavEntry(m.code, m.name, _dot(m.status)),
+      for (final m in live.where((m) => m.isBreaker))
+        _NavEntry(m.code, m.name, _dot(m.status)),
     ];
     final segs = Uri.parse(currentRoute).pathSegments;
     final activeId = segs.length > 1 ? segs[1] : null;
 
-    Widget item(Machine m) {
+    Widget item(_NavEntry m) {
       final route = AppRoutes.machine(m.id);
       return Padding(
         padding: const EdgeInsets.only(bottom: 2),
@@ -48,10 +66,7 @@ class MachineNavList extends StatelessWidget {
               Container(
                 width: 8,
                 height: 8,
-                decoration: BoxDecoration(
-                  color: _dot(m.status),
-                  shape: BoxShape.circle,
-                ),
+                decoration: BoxDecoration(color: m.dot, shape: BoxShape.circle),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -74,12 +89,27 @@ class MachineNavList extends StatelessWidget {
 
     final title = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Text(
-        'MÁQUINAS',
-        style: AppText.overline(
-          color: Colors.white.withValues(alpha: 0.55),
-          tracking: 0.14,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'MÁQUINAS',
+            style: AppText.overline(
+              color: Colors.white.withValues(alpha: 0.55),
+              tracking: 0.14,
+            ),
+          ),
+          if (ordered.isEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Esperando la lista del servidor…',
+              style: AppText.sans(
+                size: 12.5,
+                color: Colors.white.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+        ],
       ),
     );
 

@@ -62,6 +62,16 @@ class _DatabaseBodyState extends State<_DatabaseBody> {
   set _tab(_Tab t) => _keptTab = t;
 
   @override
+  void initState() {
+    super.initState();
+    // Se obtiene ya (no al primer uso): si cambió la API, _obtain() también
+    // devuelve la pestaña a "Base de datos", y build() lee la pestaña antes
+    // de tocar el controlador. Sin esto, con otra API se seguía abriendo la
+    // última pestaña (p. ej. Turnos) sin llegar a reiniciar nada.
+    _ctrl;
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

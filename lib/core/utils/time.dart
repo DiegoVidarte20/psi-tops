@@ -10,6 +10,9 @@ class ShiftInfo {
 
 String formatDate(DateTime d) => '${pad2(d.day)}/${pad2(d.month)}/${d.year}';
 
+/// "02/12" (día/mes), para ejes y rótulos cortos.
+String formatDayMonth(DateTime d) => '${pad2(d.day)}/${pad2(d.month)}';
+
 String formatClock(DateTime d, {bool withSeconds = true}) {
   final base = '${pad2(d.hour)}:${pad2(d.minute)}';
   return withSeconds ? '$base:${pad2(d.second)}' : base;

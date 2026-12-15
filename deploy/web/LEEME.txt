@@ -33,6 +33,9 @@ Contenido de este paquete (psi_tops_web.tgz):
 
 Si algo no va
 -------------
+* «Histórico y gráficas» o las gráficas del detalle dan error 404:
+  - el backend del servidor es anterior a la 1.6.0. La versión sale en
+    http://IP-DEL-SERVIDOR:8000/ ; hay que actualizar el backend.
 * La página carga pero dice que no puede conectar con la API:
   - revisar API_BASE.txt: debe ser la IP del servidor tal como la ve la PC
     o el celular (no "localhost"), con el puerto del backend;

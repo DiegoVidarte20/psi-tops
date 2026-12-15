@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../../core/config/api_config.dart';
+import '../models/history_models.dart';
+import '../models/plant_models.dart';
 import '../models/plc_api_models.dart';
 import 'api_exception.dart';
 
@@ -78,6 +80,24 @@ class PlcApi {
   Future<Map<String, dynamic>> browse({String? plc}) async =>
       _asMap(await _send('GET', ['browse'], query: {'plc': ?plc}));
 
+  // -------------------------------------------------------------- Planta
+
+  /// `GET /planta/estado?detalle=false`: la planta ordenada (líneas →
+  /// máquinas) con el estado de cada máquina y los campos de su tarjeta ya
+  /// resueltos por el backend (turno activo, conversiones, calidad).
+  Future<PlantState> plantState() async => PlantState.fromJson(
+    _asMap(
+      await _send('GET', ['planta', 'estado'], query: {'detalle': 'false'}),
+    ),
+  );
+
+  /// `GET /planta/estado/{maquina}`: una máquina con todos los widgets de su
+  /// pantalla de detalle. 404 si el código no está en el modelo de planta.
+  Future<PlantMachineDetail> plantMachine(String code) async =>
+      PlantMachineDetail.fromJson(
+        _asMap(await _send('GET', ['planta', 'estado', code])),
+      );
+
   // ------------------------------------------------------------- Siemens
 
   Future<IdentifyResult> identify(
@@ -149,6 +169,122 @@ class PlcApi {
         ),
       );
 
+  // --------------------------------------------------------- EtherNet/IP
+  // Equipos detrás de un gateway PROFIBUS DP ↔ EtherNet/IP (S7-300). Las
+  // tres primeras no registran nada: sirven para averiguar, con el equipo
+  // delante, instancias, tamaños y orden de bytes antes del alta.
+
+  /// `POST /ethernetip/identificar`: ¿responde el gateway y qué equipo es?
+  /// (producto, revisión, número de serie).
+  Future<Map<String, dynamic>> enipIdentify(String host) async => _asMap(
+    await _send(
+      'POST',
+      ['ethernetip', 'identificar'],
+      body: {'host': host.trim()},
+      timeout: const Duration(seconds: 30),
+    ),
+  );
+
+  /// `POST /ethernetip/leer-assembly`: el bloque crudo de una instancia
+  /// (`bytes`, `hex`, `uint16`). Solo en modo explícito.
+  Future<Map<String, dynamic>> enipReadAssembly(
+    String host, {
+    required int instance,
+    String byteOrder = 'big',
+  }) async => _asMap(
+    await _send(
+      'POST',
+      ['ethernetip', 'leer-assembly'],
+      body: {
+        'host': host.trim(),
+        'instancia': instance,
+        'orden_bytes': byteOrder,
+      },
+      timeout: const Duration(seconds: 30),
+    ),
+  );
+
+  /// `POST /ethernetip/probar-conexion`: abre la conexión de E/S cíclica
+  /// (modo implícito) con las opciones [enip], espera un paquete y cierra.
+  /// `ok: false` con su `mensaje` si conecta pero no llega nada.
+  Future<Map<String, dynamic>> enipTestConnection(
+    String host,
+    Map<String, dynamic> enip,
+  ) async => _asMap(
+    await _send(
+      'POST',
+      ['ethernetip', 'probar-conexion'],
+      body: {'host': host.trim(), 'enip': enip},
+      timeout: const Duration(seconds: 40),
+    ),
+  );
+
+  /// `POST /ethernetip/validar-tags`: comprueba la lista y dice cuántos
+  /// bytes ocupa en la entrada y en la salida. 400 con el número de línea
+  /// si algo no se entiende.
+  Future<Map<String, dynamic>> enipValidateTags(
+    String tags, {
+    Map<String, dynamic>? enip,
+  }) async => _asMap(
+    await _send(
+      'POST',
+      ['ethernetip', 'validar-tags'],
+      body: {'enip_tags': tags, 'enip': ?enip},
+    ),
+  );
+
+  /// `GET /planta/plcs`: los PLC lógicos del modelo de planta y si ya
+  /// están dados de alta.
+  Future<List<PlantPlc>> plantPlcs() async {
+    final items = _asMap(await _send('GET', ['planta', 'plcs']))['items'];
+    return [
+      if (items is List)
+        for (final p in items)
+          if (p is Map) PlantPlc.fromJson(p),
+    ];
+  }
+
+  /// Enlaza un PLC lógico del modelo de planta con su gateway EtherNet/IP y
+  /// lo da de alta: `PUT /planta/plcs/{nombre}` (host, transporte, tags y
+  /// opciones) + `POST /planta/plcs/alta`. Así sus máquinas quedan ligadas
+  /// en la Vista de planta. Lanza [ApiException] si el alta no sale.
+  Future<AddPlcResult> registerPlantPlc(String name, PlcRequest req) async {
+    await _send(
+      'PUT',
+      ['planta', 'plcs', name],
+      body: {
+        'host': req.host.trim(),
+        'transporte': req.transport.apiValue,
+        'enip_tags': req.enipTags.trim(),
+        'enip': req.enip,
+      },
+    );
+    final items = _asMap(
+      await _send('POST', ['planta', 'plcs', 'alta'], body: {'solo': [name]}),
+    )['items'];
+    Map? mine;
+    if (items is List) {
+      for (final i in items) {
+        if (i is Map && i['plc'] == name) mine = i;
+      }
+    }
+    if (mine == null) {
+      throw ApiException('El servidor no dio de alta $name.');
+    }
+    final message = '${mine['mensaje'] ?? ''}';
+    if (mine['ok'] != true) {
+      throw ApiException(
+        message.isEmpty ? 'No se pudo dar de alta $name.' : message,
+        statusCode: 409,
+      );
+    }
+    return AddPlcResult(
+      ok: true,
+      plcId: '${mine['plc_id'] ?? req.host.trim()}',
+      message: message.isEmpty ? null : message,
+    );
+  }
+
   // ------------------------------------------------------------- Interno
 
   Uri _uri(List<String> segments, [Map<String, String>? query]) {
@@ -181,6 +317,19 @@ class PlcApi {
           body: {'tags': [for (final t in tags) t.toJson()]},
         ),
       );
+
+  /// `GET /planta/historizar` (solo lectura): las variables del modelo de
+  /// planta tal como se guardan en la base (máquina = código "I1A",
+  /// variable = nombre del modelo "vel_salida"), ya casadas con los tags que
+  /// publica cada PLC. No toca el historizador.
+  Future<List<HistorianTag>> plantHistorianTags() async {
+    final tags = _asMap(await _send('GET', ['planta', 'historizar']))['tags'];
+    return [
+      if (tags is List)
+        for (final t in tags)
+          if (t is Map) HistorianTag.fromJson(t),
+    ];
+  }
 
   /// `PUT /historico/config`: "cambios" o "muestreo" cada [intervalMs].
   Future<Map<String, dynamic>> setHistorianConfig({
@@ -284,6 +433,7 @@ class PlcApi {
   Future<({Uint8List bytes, String fileName})> exportExcel({
     String title = 'Histórico de variables',
     String? machine,
+    List<String> machines = const [],
     List<String> variables = const [],
     int? shiftId,
     DateTime? from,
@@ -297,6 +447,7 @@ class PlcApi {
       body: {
         'titulo': title,
         'maquina': machine ?? '',
+        if (machines.isNotEmpty) 'maquinas': machines,
         'variables': variables,
         'id_turnos': shiftId,
         'desde': from == null ? null : apiLocalTime(from),
@@ -428,6 +579,140 @@ class PlcApi {
   /// `GET /plc-vr/resumen`: lecturas, máquinas, variables, primera, última.
   Future<Map<String, dynamic>> readingsSummary() async =>
       _asMap(await _send('GET', ['plc-vr', 'resumen']));
+
+  // ------------------------------- Consultas del histórico (backend 1.6)
+
+  /// Las consultas del histórico agrupan en SQL Server: con rangos largos
+  /// pueden tardar más que el resto de la API.
+  static const _historyTimeout = Duration(seconds: 60);
+
+  /// Filtros comunes: máquinas (la API admite varias separadas por comas) y
+  /// rango en hora local. Sin [to] el backend toma "ahora".
+  static Map<String, String> _historyQuery(
+    List<String> machines,
+    DateTime from,
+    DateTime? to,
+  ) => {
+    if (machines.isNotEmpty) 'maquina': machines.join(','),
+    'desde': apiLocalTime(from),
+    if (to != null) 'hasta': apiLocalTime(to),
+  };
+
+  static List<Map<String, dynamic>> _asMaps(Object? v) => [
+    if (v is List)
+      for (final e in v)
+        if (e is Map) Map<String, dynamic>.from(e),
+  ];
+
+  /// `GET /historico/serie`: puntos ya reducidos en el servidor, una serie
+  /// por cada máquina y variable. [aggregation]: "promedio", "ultimo" o
+  /// "cambios" (un punto por cambio de valor, para `estado_maquina`; con
+  /// [gapSeconds] marca además dónde se interrumpen las lecturas). Si la
+  /// máquina lee de otra (I3A → I1A) lo resuelve el backend.
+  Future<HistorySeriesResult> historySeries({
+    required List<String> machines,
+    required List<String> variables,
+    required DateTime from,
+    DateTime? to,
+    int points = 600,
+    String aggregation = 'promedio',
+    int? gapSeconds,
+  }) async => HistorySeriesResult.fromJson(
+    _asMap(
+      await _send(
+        'GET',
+        ['historico', 'serie'],
+        query: {
+          ..._historyQuery(machines, from, to),
+          'variable': variables.join(','),
+          'puntos': '$points',
+          'agregacion': aggregation,
+          if (gapSeconds != null) 'hueco_s': '$gapSeconds',
+        },
+        timeout: _historyTimeout,
+      ),
+    ),
+  );
+
+  /// `GET /historico/resumen`: horas en marcha / detenida, disponibilidad,
+  /// paradas, velocidad y producción de cada máquina en el rango.
+  Future<HistorySummary> historySummary({
+    required List<String> machines,
+    required DateTime from,
+    DateTime? to,
+  }) async => HistorySummary.fromJson(
+    _asMap(
+      await _send(
+        'GET',
+        ['historico', 'resumen'],
+        query: _historyQuery(machines, from, to),
+        timeout: _historyTimeout,
+      ),
+    ),
+  );
+
+  /// `GET /historico/produccion-diaria`: metros por día y máquina.
+  Future<List<DailyProduction>> historyDailyProduction({
+    required List<String> machines,
+    required DateTime from,
+    DateTime? to,
+  }) async {
+    final rows = _asMaps(
+      await _send(
+        'GET',
+        ['historico', 'produccion-diaria'],
+        query: _historyQuery(machines, from, to),
+        timeout: _historyTimeout,
+      ),
+    );
+    return [for (final r in rows) DailyProduction.fromJson(r)];
+  }
+
+  /// `GET /historico/horas-turno`: horas en marcha y detenida por turno.
+  Future<List<ShiftHours>> historyShiftHours({
+    required List<String> machines,
+    required DateTime from,
+    DateTime? to,
+  }) async {
+    final rows = _asMaps(
+      await _send(
+        'GET',
+        ['historico', 'horas-turno'],
+        query: _historyQuery(machines, from, to),
+        timeout: _historyTimeout,
+      ),
+    );
+    return [for (final r in rows) ShiftHours.fromJson(r)];
+  }
+
+  /// `GET /historico/paradas`: cada parada con su duración y su turno.
+  Future<List<MachineStop>> historyStops({
+    required List<String> machines,
+    required DateTime from,
+    DateTime? to,
+  }) async {
+    final rows = _asMaps(
+      await _send(
+        'GET',
+        ['historico', 'paradas'],
+        query: _historyQuery(machines, from, to),
+        timeout: _historyTimeout,
+      ),
+    );
+    return [for (final r in rows) MachineStop.fromJson(r)];
+  }
+
+  /// `GET /usuarios`: los usuarios de la base (sin contraseñas).
+  Future<List<UserInfo>> users({int limit = 200}) async {
+    final items = _asMap(
+      await _send('GET', ['usuarios'], query: {'limite': '$limit'}),
+    )['items'];
+    return [
+      if (items is List)
+        for (final u in items)
+          if (u is Map) UserInfo.fromJson(u),
+    ];
+  }
 
   /// `GET /turnos` (los más nuevos primero).
   Future<List<ShiftInfo>> shifts({int limit = 200}) async {

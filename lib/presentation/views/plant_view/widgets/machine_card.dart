@@ -3,20 +3,25 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_text.dart';
 import '../../../../core/utils/format.dart';
 import '../../../../data/models/machine.dart';
+import '../../../../data/models/plant_models.dart';
 import '../../../routes/app_routes.dart';
 import '../../../widgets/status_badge.dart';
 
-class MachineCard extends StatefulWidget {
-  const MachineCard({
-    super.key,
-    required this.machine,
-    required this.tick,
-    required this.seed,
-  });
+/// Color de la insignia para cada estado de planta. "Sin origen" usa el gris
+/// de "sin comunicación": lo distingue el texto.
+MachineStatus plantTone(PlantStatus s) => switch (s) {
+  PlantStatus.run => MachineStatus.run,
+  PlantStatus.stop => MachineStatus.stop,
+  PlantStatus.offline => MachineStatus.offline,
+  PlantStatus.noSource => MachineStatus.offline,
+};
 
-  final Machine machine;
-  final int tick;
-  final int seed;
+/// Tarjeta de una máquina con los datos que manda el backend
+/// (`GET /planta/estado`): estado, variables de la tarjeta y horómetro.
+class MachineCard extends StatefulWidget {
+  const MachineCard({super.key, required this.machine});
+
+  final PlantMachine machine;
 
   @override
   State<MachineCard> createState() => _MachineCardState();
@@ -28,6 +33,12 @@ class _MachineCardState extends State<MachineCard> {
   @override
   Widget build(BuildContext context) {
     final m = widget.machine;
+    final metrics = m.metrics;
+    final hourMeter = m.hourMeter;
+    final hours = hourMeter?.number;
+    final lastSeen = m.lastSeen;
+    final muted = AppText.sans(size: 11.5, color: AppColors.inkMuted);
+
     return Semantics(
       button: true,
       label: 'Ver detalle de ${m.name}',
@@ -39,7 +50,7 @@ class _MachineCardState extends State<MachineCard> {
           behavior: HitTestBehavior.opaque,
           onTap: () => Navigator.of(
             context,
-          ).pushReplacementNamed(AppRoutes.machine(m.id)),
+          ).pushReplacementNamed(AppRoutes.machine(m.code)),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
             padding: const EdgeInsets.all(14),
@@ -55,7 +66,7 @@ class _MachineCardState extends State<MachineCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Encabezado: nombre + tipo + badge
+                // Encabezado: nombre + tipo + estado
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -74,29 +85,32 @@ class _MachineCardState extends State<MachineCard> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            m.type.name.toUpperCase(),
+                            m.kindLabel,
                             style: AppText.overline(size: 10.5, tracking: 0.12),
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(width: 8),
-                    StatusBadge(status: m.status),
+                    StatusBadge(
+                      status: plantTone(m.status),
+                      label: m.status.label,
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
-                // Métricas
-                for (var i = 0; i < m.metrics.length; i++) ...[
+                // Variables de la tarjeta (las "No necesario" no se muestran)
+                for (var i = 0; i < metrics.length; i++) ...[
                   if (i > 0) const SizedBox(height: 6),
-                  _MetricRow(
-                    metric: m.metrics[i],
-                    status: m.status,
-                    tick: widget.tick,
-                    seed: widget.seed,
-                  ),
+                  _MetricRow(field: metrics[i]),
                 ],
+                if (metrics.isEmpty)
+                  Text(
+                    'Sin variables asignadas',
+                    style: AppText.sans(size: 13, color: AppColors.inkFaint),
+                  ),
                 const Spacer(),
-                // Pie: horómetro + última lectura
+                // Pie: horómetro + última lectura (o por qué no la hay)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
                   child: Container(
@@ -107,33 +121,35 @@ class _MachineCardState extends State<MachineCard> {
                     child: Row(
                       children: [
                         Expanded(
-                          child: Text.rich(
-                            TextSpan(
-                              style: AppText.sans(
-                                size: 11.5,
-                                color: AppColors.inkMuted,
-                              ),
-                              children: [
-                                const TextSpan(text: 'Horómetro '),
-                                TextSpan(
-                                  text: formatNumber(m.horometro, 1),
-                                  style: AppText.mono(
-                                    size: 11.5,
-                                    weight: FontWeight.w500,
+                          child: hourMeter == null
+                              ? const SizedBox.shrink()
+                              : Text.rich(
+                                  TextSpan(
+                                    style: muted,
+                                    children: [
+                                      const TextSpan(text: 'Horómetro '),
+                                      TextSpan(
+                                        text: hours == null
+                                            ? '—'
+                                            : formatNumber(hours, 1),
+                                        style: AppText.mono(
+                                          size: 11.5,
+                                          weight: FontWeight.w500,
+                                        ),
+                                      ),
+                                      const TextSpan(text: ' h'),
+                                    ],
                                   ),
                                 ),
-                                const TextSpan(text: ' h'),
-                              ],
-                            ),
-                          ),
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          m.lastSeen,
-                          softWrap: false,
-                          style: AppText.sans(
-                            size: 11.5,
-                            color: AppColors.inkMuted,
+                        Flexible(
+                          child: Text(
+                            lastSeen,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: muted,
                           ),
                         ),
                       ],
@@ -150,46 +166,38 @@ class _MachineCardState extends State<MachineCard> {
 }
 
 class _MetricRow extends StatelessWidget {
-  const _MetricRow({
-    required this.metric,
-    required this.status,
-    required this.tick,
-    required this.seed,
-  });
+  const _MetricRow({required this.field});
 
-  final MachineMetric metric;
-  final MachineStatus status;
-  final int tick;
-  final int seed;
+  final PlantField field;
 
   @override
   Widget build(BuildContext context) {
-    final value = metric.liveValue(status, tick, seed);
+    final hasValue = field.number != null;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.baseline,
       textBaseline: TextBaseline.alphabetic,
       children: [
         Expanded(
           child: Text(
-            metric.label,
+            field.name,
             style: AppText.sans(size: 13, color: AppColors.inkMuted),
           ),
         ),
         const SizedBox(width: 12),
         Text(
-          formatNumber(value, metric.decimals),
+          field.display,
           style: AppText.mono(
             size: 15,
             weight: FontWeight.w500,
-            color: metric.value == 0 ? AppColors.inkFaint : AppColors.ink,
+            color: hasValue ? AppColors.ink : AppColors.inkFaint,
           ),
         ),
-        if (metric.unit.isNotEmpty) ...[
+        if (field.unit.isNotEmpty) ...[
           const SizedBox(width: 6),
           SizedBox(
             width: 36,
             child: Text(
-              metric.unit,
+              field.unit,
               softWrap: false,
               style: AppText.mono(size: 11.5, color: AppColors.inkFaint),
             ),
